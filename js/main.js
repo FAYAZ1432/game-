@@ -35,6 +35,7 @@ const monster = new Monster(engine.scene);
 const player = new Player(engine.camera, input, audio);
 player.groundAt = (x, z) => gallery.groundAt(x, z);
 player.surfaceAt = (x, z) => gallery.surfaceAt(x, z);
+monster.groundAt = (x, z) => gallery.groundAt(x, z);
 const atmos = new Atmos(engine, gallery, player);
 engine.onQuality = (q) => {
   gallery.applyQuality(q);
@@ -657,6 +658,8 @@ engine.renderer.setAnimationLoop(() => {
   if (S.phase === 'title' || S.phase === 'boot') updateTitle(t);
   if (simulate) updatePlay(dt, t);
   else if (S.look && ui.modal === 'info') updateLookAt(dt);
+  gallery.casters = monster.state !== 'hidden' ? monster.segs : null;
+  gallery.debris = fx.moving;
   gallery.update(simulate || S.phase === 'title' ? dt : 0, t, player.pos);
   fx.update(simulate || S.phase === 'win' ? dt : 0);
   engine.update(dt, t);

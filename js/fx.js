@@ -62,6 +62,13 @@ export class FX {
 
   clear() { this.r.length = 0; this.d.length = 0; this.collapseZones.length = 0; this.rocks.count = 0; }
 
+  // True while any debris is still falling/bouncing or sinking away (outdoor shadow maps must follow).
+  get moving() {
+    if (this.collapseZones.length) return true;
+    for (const r of this.r) if (!r.rest || r.life < 1) return true;
+    return false;
+  }
+
   update(dt) {
     for (const zn of this.collapseZones) {
       zn.acc = (zn.acc || 0) + dt * zn.rate;

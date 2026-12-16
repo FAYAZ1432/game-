@@ -68,6 +68,7 @@ export const ATMOS = {
   CLOUD_COVER: 0.52,
   DUST_BOX: [16, 7, 16], DUST_SIZE: 0.009, DUST_GAIN: 0.1,
   SHAFT_GAIN: 0.1,
+  GALLERY_ENV_GAIN: 10,             // indoor PMREM radiance scale (reflections); diffuse fill comes from the hemisphere light
   LAMP_SPOTS: 5,                    // pooled spotlights given to the nearest street lamps outdoors
   LAMP_INTENSITY: 120,
 };

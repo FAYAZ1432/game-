@@ -131,6 +131,50 @@ export const brass = () => once('brass', () => new THREE.MeshPhysicalMaterial({
 export const marble = () => once('marble', () => new THREE.MeshPhysicalMaterial({
   color: 0x17191b, roughness: 0.22, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08,
 }));
+// ---------- Gallery interior (luxury) ----------
+// Mirror-polished marble with brass inlay: packed roughness/metalness map + clearcoat lacquer.
+export const marbleFloor = () => once('marbleFloor', () => {
+  const t = TX.marbleFloorMaps();
+  return new THREE.MeshPhysicalMaterial({
+    map: t.map, roughnessMap: t.roughnessMap, metalnessMap: t.metalnessMap, normalMap: t.normalMap,
+    normalScale: new THREE.Vector2(0.5, 0.5), roughness: 1, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.1,
+  });
+});
+// Silk damask: matte ground, glossy ornament, a cool silk sheen at grazing angles.
+export const damask = () => once('damask', () => {
+  const t = TX.damaskMaps();
+  return new THREE.MeshPhysicalMaterial({
+    map: t.map, roughnessMap: t.roughnessMap, normalMap: t.normalMap, normalScale: new THREE.Vector2(0.6, 0.6),
+    roughness: 1, metalness: 0, sheen: 0.55, sheenRoughness: 0.45, sheenColor: new THREE.Color(0x5f857a),
+  });
+});
+export const wainscot = () => once('wainscot', () => {
+  const t = TX.panelMaps();
+  return new THREE.MeshPhysicalMaterial({
+    map: t.map, roughnessMap: t.roughnessMap, normalMap: t.normalMap, normalScale: new THREE.Vector2(1, 1),
+    roughness: 1, metalness: 0, clearcoat: 0.6, clearcoatRoughness: 0.22,
+  });
+});
+export const travertine = () => pbr('travertine', TX.travertineMaps, { normalScale: new THREE.Vector2(0.8, 0.8) });
+export const bronze = () => once('bronze', () => {
+  const t = TX.brushedMaps();
+  return new THREE.MeshPhysicalMaterial({
+    // Statuary (patinated) bronze: part metal, part dark-brown patina, so the door reads warm under
+    // its spot even in the dim gallery environment.
+    color: 0x6e4c2e, metalness: 0.72, roughness: 0.72, roughnessMap: t.roughnessMap, normalMap: t.normalMap,
+    normalScale: new THREE.Vector2(0.12, 0.12), clearcoat: 0.45, clearcoatRoughness: 0.18,
+  });
+});
+export const gilt = () => once('gilt', () => {
+  const t = TX.brushedMaps();
+  return new THREE.MeshPhysicalMaterial({ color: 0xcf9f48, metalness: 0.82, roughness: 0.62, roughnessMap: t.roughnessMap, clearcoat: 0.35, clearcoatRoughness: 0.2 });
+});
+export const cofferWood = () => pbr('cofferWood', TX.woodMaps, { color: 0x4a3626, normalScale: new THREE.Vector2(0.5, 0.5) });
+export const cove = () => once('cove', () => new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.95, 0.45) }));
+export const coveWash = () => once('coveWash', () => new THREE.MeshBasicMaterial({
+  map: TX.washTexture(), color: 0xffc98e, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+}));
+
 export const rubber = () => once('rubber', () => new THREE.MeshStandardMaterial({ color: 0x0b0c0d, roughness: 0.9 }));
 export const ground = () => once('ground', () => {
   const t = TX.rockMaps();
@@ -163,6 +207,9 @@ export const tintedGlass = () => once('tintedGlass', () => new THREE.MeshPhysica
 export const windowDark = () => once('winDark', () => new THREE.MeshPhysicalMaterial({ color: 0x0d1218, roughness: 0.06, metalness: 0.05, envMapIntensity: 1.5, specularIntensity: 1 }));
 export const windowLit = () => once('winLit', () => new THREE.MeshBasicMaterial({ map: TX.windowLitTexture(), color: 0xffffff }));
 export const shopGlass = () => once('shopGlass', () => new THREE.MeshPhysicalMaterial({ color: 0x9fb6bf, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false, envMapIntensity: 2.2 }));
+// Shop stock: unlit like the lit backdrop; per-face shading lives in vertex colours, variety in instance colours.
+export const shopStock = () => once('shopStock', () => new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(0.7, 0.67, 0.62) }));
+export const signalOff = (color) => once(`sigOff:${color}`, () => new THREE.MeshBasicMaterial({ color }));
 export const shopInterior = () => once('shopInt', () => new THREE.MeshBasicMaterial({ map: TX.shopAtlas(), color: new THREE.Color(0.66, 0.63, 0.58) }));
 export const signFace = () => once('signFace', () => new THREE.MeshBasicMaterial({ map: TX.signAtlas(), color: new THREE.Color(1.5, 1.5, 1.5) }));
 export const lampLens = () => once('lampLens', () => new THREE.MeshBasicMaterial({ color: new THREE.Color(7, 5.4, 3.6) }));

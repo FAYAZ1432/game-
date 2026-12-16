@@ -715,6 +715,8 @@ function chainBody(g, curve, n, { w, hgt, segFill = 0.75, mats, legs, legMat, jo
     m.position.copy(p);
     m.quaternion.copy(basisQ(right, u, tan));
     m.scale.set(ww, hh * flat, segLen * segFill);
+    m.userData.lifeAnchor = p.clone(); // body coordinate taken from the segment centre (legs inherit it)
+    const first = g.children.length;
     g.add(m);
     frames.push({ p, tan, right, u, ww, hh, segLen });
     if (legs) {
@@ -729,6 +731,7 @@ function chainBody(g, curve, n, { w, hgt, segFill = 0.75, mats, legs, legMat, jo
         }
       }
     }
+    for (let c = first; c < g.children.length; c++) g.children[c].userData.lifeAnchor = p.clone();
   }
   return frames;
 }
@@ -949,13 +952,16 @@ function growSetae(baked, kind, size) {
   });
   const total = area.reduce((x, y) => x + y, 0) || 1;
   const [count, color, lenK] = spec;
-  const pos = [], nor = [];
+  const pos = [], nor = [], life = [];
   hosts.forEach((m, hi) => {
     const n = Math.round((count * area[hi]) / total);
     if (n < 1) return;
     const sampler = new MeshSurfaceSampler(m).build();
+    const hl = m.geometry.attributes.aLifeU, hidx = m.geometry.index;
     for (let k = 0; k < n; k++) {
-      sampler.sample(_p, _n);
+      const fi = sampler._sampleFaceIndex();
+      sampler._sampleFace(fi, _p, _n);
+      if (hl) { const u = hl.getX(hidx ? hidx.getX(fi * 3) : fi * 3); life.push(u, u, u, u, u, u, u, u, u); }
       const len = size * 0.016 * lenK * (0.55 + Math.random() * 0.9), r = len * 0.07;
       _d.copy(_n).multiplyScalar(0.62).add(_w.set((Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.2, -0.5)).normalize();
       _u.set(0, 1, 0); if (Math.abs(_d.y) > 0.9) _u.set(1, 0, 0);
@@ -975,6 +981,7 @@ function growSetae(baked, kind, size) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  if (life.length === pos.length / 3) g.setAttribute('aLifeU', new THREE.Float32BufferAttribute(life, 1));
   g.computeBoundingSphere();
   const hair = new THREE.Mesh(g, M.hair(color));
   hair.castShadow = false; hair.receiveShadow = true;
@@ -988,7 +995,13 @@ export function buildSpecimen(kind, opts = {}, size = 1.0) {
   if (!make) throw new Error('Unknown specimen ' + kind);
   const raw = make(opts);
   if (raw.userData.noBake) return raw;
-  const baked = bake(raw);
+  const alive = !!LIFE[kind];
+  if (alive && raw.userData.spine) {
+    // Anchored parts (chain segments + their legs) get their body coordinate from the anchor point.
+    const sp = resampleSpine(raw.userData.spine);
+    raw.traverse((o) => { if (o.isMesh && o.userData.lifeAnchor) o.userData.lifeU = projectU(o.userData.lifeAnchor, sp); });
+  }
+  const baked = bake(raw, { lifeTags: alive });
   const box = new THREE.Box3().setFromObject(baked);
   const ext = Math.max(box.max.x - box.min.x, box.max.z - box.min.z, box.max.y - box.min.y);
   const s = size / ext;
@@ -997,8 +1010,209 @@ export function buildSpecimen(kind, opts = {}, size = 1.0) {
   const spine = raw.userData.spine || [V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.max.z), V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.min.z)];
   baked.userData.spine = spine.map((p) => V((p.x - cx) * s, (p.y - box.min.y) * s, (p.z - cz) * s));
   baked.userData.size = size;
+  if (alive) prepareLife(baked, kind);
   growSetae(baked, kind, size);
   return baked;
+}
+
+// ---------- LIFE: breathing, antennae, body & leg waves (vertex shader, zero CPU per frame) ----------
+// Every vertex carries one float, its body coordinate u along the spine (0 head .. 1 tail, < 0 ahead of the
+// head = antennae / palps, > 1 behind the tail). The shader rebuilds the local body axis from 16 spine
+// samples and deforms around it: abdominal pumping, antenna sway, lateral body waves, peristaltic humps,
+// metachronal leg waves, tail sway and slow wing breathing. Rates are per second; amplitudes x size.
+export const LIFE_T = { value: 0 }; // shared clock, advanced by the gallery
+const SP_N = 16;
+const LIFE = {
+  grasshopper: { b: 0.06, br: 0.5, zone: [0.42, 1], ant: 0.03, ar: 0.3 },
+  nymph: { b: 0.06, br: 0.55, zone: [0.42, 1], ant: 0.03, ar: 0.35 },
+  bee: { b: 0.08, br: 0.9, zone: [0.45, 1], ant: 0.025, ar: 0.5 },
+  ant: { b: 0.05, br: 0.6, zone: [0.55, 1], ant: 0.04, ar: 0.6 },
+  mosquito: { b: 0.05, br: 0.7, zone: [0.45, 1], ant: 0.02, ar: 0.4 },
+  butterfly: { b: 0.04, br: 0.5, zone: [0.45, 1], ant: 0.025, ar: 0.3, wing: 0.05 },
+  beetle: { b: 0.025, br: 0.4, zone: [0.45, 1], ant: 0.03, ar: 0.3 },
+  spider: { b: 0.045, br: 0.35, zone: [0.5, 1], ant: 0.012, ar: 0.5 },
+  scorpion: { b: 0.02, br: 0.3, zone: [0.2, 0.5], ant: 0.012, ar: 0.25, tail: 0.025, tail0: 0.55 },
+  tick: { b: 0.035, br: 0.25, zone: [0.25, 1], ant: 0.01, ar: 0.6 },
+  horseshoe: { b: 0.012, br: 0.3, zone: [0.5, 0.85], tail: 0.02, tail0: 0.9 },
+  lobster: { b: 0.012, br: 0.35, zone: [0.1, 0.45], ant: 0.04, ar: 0.25, leg: 0.006, legK: 3, legR: 2.5 },
+  shrimp: { b: 0.015, br: 0.4, zone: [0.1, 0.45], ant: 0.045, ar: 0.3, leg: 0.008, legK: 3, legR: 3.5 },
+  crab: { b: 0.01, br: 0.35, zone: [0.2, 0.8], ant: 0.015, ar: 0.6 },
+  woodlouse: { b: 0.012, br: 0.4, zone: [0.2, 0.9], ant: 0.03, ar: 0.5, leg: 0.008, legK: 2, legR: 1.6 },
+  centipede: { ant: 0.04, ar: 0.55, wave: 0.012, waveK: 1.3, waveR: 0.6, leg: 0.014, legK: 3.5, legR: 1.4, tail: 0.02, tail0: 0.95 },
+  millipede: { ant: 0.025, ar: 0.5, wave: 0.004, waveK: 1, waveR: 0.4, leg: 0.008, legK: 5, legR: 1.1 },
+  caterpillar: { b: 0.015, br: 0.3, zone: [0.1, 1], ant: 0.008, ar: 0.5, hump: 0.02, waveR: 0.45, wave: 0.006, waveK: 0.8, leg: 0.004, legK: 2, legR: 0.9 },
+  pupa: { b: 0.012, br: 0.2, zone: [0, 1], tail: 0.02, tail0: 0 },
+};
+
+function resampleSpine(pts) {
+  const c = new THREE.CatmullRomCurve3(pts.map((p) => p.clone()), false, 'centripetal');
+  return Array.from({ length: SP_N }, (_, i) => c.getPointAt(i / (SP_N - 1)));
+}
+// Body coordinate of a point: nearest point on the spine polyline (end segments extended).
+function projectU(p, sp, px = p.x, py = p.y, pz = p.z) {
+  let best = Infinity, bu = 0;
+  for (let j = 0; j < SP_N - 1; j++) {
+    const a = sp[j], b = sp[j + 1];
+    const ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z;
+    const l2 = ex * ex + ey * ey + ez * ez || 1e-9;
+    let t = ((px - a.x) * ex + (py - a.y) * ey + (pz - a.z) * ez) / l2;
+    if (j > 0) t = Math.max(t, 0);
+    if (j < SP_N - 2) t = Math.min(t, 1);
+    const dx = px - (a.x + ex * t), dy = py - (a.y + ey * t), dz = pz - (a.z + ez * t);
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < best) { best = d2; bu = (j + t) / (SP_N - 1); }
+  }
+  return bu;
+}
+// Resolve unknown body coordinates and estimate the body-wall radius (median distance to the axis
+// inside the breathing zone) so the pumping stays on the body and spares the legs.
+function prepareLife(baked, kind) {
+  const L = LIFE[kind], sp = resampleSpine(baked.userData.spine);
+  const [z0, z1] = L.zone || [0.1, 0.95];
+  const rs = [];
+  const A = new THREE.Vector3();
+  baked.children.forEach((m) => {
+    const g = m.geometry, pos = g.attributes.position, lu = g.attributes.aLifeU;
+    if (!lu) return;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      let u = lu.getX(i);
+      if (Number.isNaN(u)) { u = projectU(null, sp, x, y, z); lu.setX(i, u); }
+      if (i % 3 === 0 && u > z0 + 0.1 && u < z1 - 0.02) {
+        const f = Math.min(Math.max(u, 0), 1) * (SP_N - 1), j = Math.min(Math.floor(f), SP_N - 2);
+        A.lerpVectors(sp[j], sp[j + 1], f - j);
+        rs.push(Math.hypot(x - A.x, y - A.y, z - A.z));
+      }
+    }
+  });
+  rs.sort((a, b) => a - b);
+  const size = baked.userData.size;
+  const rad = rs.length ? rs[Math.floor(rs.length * 0.5)] : size * 0.06;
+  baked.userData.lifeSpine = sp;
+  baked.userData.lifeRad = Math.min(Math.max(rad, size * 0.015), size * 0.3);
+}
+
+const LIFE_GLSL = /* glsl */`
+attribute float aLifeU;
+uniform float uLifeT;
+uniform vec3 uSp[${SP_N}];
+uniform vec4 uL0; // pump amp, pump rate, zone start, zone end
+uniform vec4 uL1; // antenna amp, antenna rate, wave amp, wave count
+uniform vec4 uL2; // wave rate, hump amp, leg amp, leg wave count
+uniform vec4 uL3; // leg rate, tail amp, body radius, size
+uniform vec4 uL4; // phase, wing amp, tail start, unused
+vec3 lifeDeform(vec3 p) {
+  float u = aLifeU;
+  float x = clamp(u, 0.0, 1.0) * ${SP_N - 1}.0;
+  int i = int(min(floor(x), ${SP_N - 2}.0));
+  float f = x - float(i);
+  vec3 a = uSp[i], b = uSp[i + 1];
+  vec3 T = b - a;
+  vec3 A = mix(a, b, f) + T * (u - clamp(u, 0.0, 1.0)) * ${SP_N - 1}.0;
+  T = normalize(T);
+  vec3 R = cross(vec3(0.0, 1.0, 0.0), T);
+  R = dot(R, R) < 0.04 ? vec3(1.0, 0.0, 0.0) : normalize(R);
+  vec3 off = p - A;
+  float r = length(off);
+  float S = uL3.w, t = uLifeT + uL4.x;
+  float side = dot(off, R) >= 0.0 ? 1.0 : -1.0;
+  // 1) abdominal pumping around the body axis (quick inhale, slower exhale)
+  float wz = smoothstep(uL0.z, uL0.z + 0.15, u) * (1.0 - smoothstep(uL0.w, uL0.w + 0.15, u));
+  float wr = 1.0 - smoothstep(uL3.z, uL3.z * 2.0, r);
+  float ph = uL0.y * t;
+  p += off * (uL0.x * (sin(ph) + 0.35 * sin(2.0 * ph + 0.6)) * wz * wr);
+  // 2) antennae / palps sway from their bases (grows with the distance ahead of the head)
+  float wa = clamp(-u * 5.0, 0.0, 2.0); wa *= wa * 0.5;
+  float at = uL1.y * t;
+  p.x += uL1.x * S * wa * (sin(at + side * 1.7) + 0.4 * sin(at * 2.3 + side));
+  p.y += uL1.x * S * 0.6 * wa * sin(at * 0.8 + side * 2.4 + 1.0);
+  // 3) lateral body wave travelling head -> tail
+  p += R * (uL1.z * S * sin(6.2831853 * uL1.w * u - uL2.x * t) * smoothstep(-0.1, 0.1, u));
+  // 4) peristaltic hump travelling tail -> head
+  float hw = max(sin(6.2831853 * 0.8 * u + uL2.x * t), 0.0);
+  p.y += uL2.y * S * hw * hw * hw * hw * smoothstep(-0.05, 0.05, u) * (1.0 - smoothstep(1.0, 1.1, u));
+  // 5) metachronal leg wave: appendages beyond the body wall swing fore-aft in sequence, left/right alternate
+  float wl = smoothstep(uL3.z * 1.05, uL3.z * 1.9, r) * step(-0.03, u) * step(u, 1.03);
+  float lp = 6.2831853 * uL2.w * u - uL3.x * t + (side > 0.0 ? 3.14159 : 0.0);
+  p += T * (uL2.z * S * sin(lp) * wl);
+  p.y += uL2.z * S * 0.5 * max(cos(lp), 0.0) * wl;
+  // 6) tail / trailing appendages sway, 7) wings slowly open and close
+  float wt = smoothstep(uL4.z, uL4.z + 0.3, u);
+  p += R * (uL3.y * S * wt * wt * sin(t * 1.25 + 0.7));
+  p.y += uL4.y * max(abs(dot(off, R)) - uL3.z * 1.5, 0.0) * (0.5 + 0.5 * sin(t * 0.9));
+  return p;
+}
+`;
+
+// Give a baked specimen its own life-animated material copies (registered with `own` for disposal).
+// Copies share one GPU program per material type (constant cache key); uniforms are per specimen.
+export function addLife(spec, kind, own = (m) => m) {
+  const L = LIFE[kind];
+  if (!L || !spec.userData.lifeSpine) return null;
+  const TAU = PI * 2, [z0, z1] = L.zone || [0, 1];
+  const U = {
+    uLifeT: LIFE_T,
+    uSp: { value: spec.userData.lifeSpine },
+    uL0: { value: new THREE.Vector4(L.b ?? 0, (L.br ?? 0.4) * TAU, z0, z1) },
+    uL1: { value: new THREE.Vector4(L.ant ?? 0, (L.ar ?? 0.4) * TAU, L.wave ?? 0, L.waveK ?? 1) },
+    uL2: { value: new THREE.Vector4((L.waveR ?? 0.5) * TAU, L.hump ?? 0, L.leg ?? 0, L.legK ?? 3) },
+    uL3: { value: new THREE.Vector4((L.legR ?? 1) * TAU, L.tail ?? 0, spec.userData.lifeRad, spec.userData.size) },
+    uL4: { value: new THREE.Vector4(Math.random() * 100, L.wing ?? 0, L.tail0 ?? 1, 0) },
+  };
+  const inject = (sh) => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\n' + LIFE_GLSL)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed = lifeDeform(transformed);');
+  };
+  const key = () => 'life1';
+  spec.children.forEach((m) => {
+    if (!m.isMesh || !m.geometry.attributes.aLifeU) return;
+    const mat = own(m.material.clone());
+    mat.onBeforeCompile = inject;
+    mat.customProgramCacheKey = key;
+    m.material = mat;
+  });
+  spec.userData.life = U;
+  return U;
+}
+
+// Dorsal-view stipple samples for engraved wall plates: [x, y, ink] in 0..1 of a bw x bh box (aspect
+// kept, head up). Ink follows a top-left light (darker where the cuticle turns away) plus contours.
+export function stipplePoints(spec, bw, bh, max = 42000) {
+  const Lx = -0.39, Ly = 0.86, Lz = 0.33;
+  let total = 0;
+  spec.children.forEach((m) => { if (m.isMesh) total += m.geometry.attributes.position.count; });
+  const step = Math.max(1, Math.ceil(total / max));
+  const pts = [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  spec.children.forEach((m) => {
+    if (!m.isMesh) return;
+    const p = m.geometry.attributes.position, n = m.geometry.attributes.normal;
+    if (!n) return;
+    const hair = !!m.userData.hair, faint = m.material.transparent;
+    for (let i = 0; i < p.count; i += step) {
+      const ny = n.getY(i);
+      if (ny < -0.25 && !hair) continue; // underside is hidden in a dorsal view
+      const lam = Math.max(0, n.getX(i) * Lx + ny * Ly + n.getZ(i) * Lz);
+      let ink = 0.1 + 0.9 * Math.pow(1 - lam, 1.6);
+      if (Math.abs(ny) < 0.22) ink += 0.5;
+      if (hair) ink *= 0.6;
+      if (faint) ink *= 0.4;
+      const x = p.getX(i), y = -p.getZ(i);
+      pts.push(x, y, ink);
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  });
+  const sp = Math.min(bw / Math.max(1e-6, maxX - minX), bh / Math.max(1e-6, maxY - minY)) * 0.92;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const out = new Float32Array(pts.length);
+  for (let j = 0; j < pts.length; j += 3) {
+    out[j] = 0.5 + ((pts[j] - cx) * sp) / bw;
+    out[j + 1] = 0.5 + ((pts[j + 1] - cy) * sp) / bh;
+    out[j + 2] = pts[j + 2];
+  }
+  return out;
 }
 
 // Internal organ systems laid along the specimen's spine (head -> tail), for dissection layers.

@@ -182,7 +182,11 @@ function flipWinding(g) {
 }
 
 // Merge every mesh under `group` into one mesh per material. Returns a new Group.
-export function bake(group, { shadows = true, keepSources = false } = {}) {
+// lifeTags: also write a per-vertex 'aLifeU' attribute (body coordinate used by the specimen life shader)
+// from each part's userData.lifeU (NaN = unknown, resolved later by projection onto the spine).
+// respectCast: keep each part's castShadow flag (parts are bucketed per material + flag), so floors,
+// ceilings and wall trims stay out of the shadow passes.
+export function bake(group, { shadows = true, keepSources = false, lifeTags = false, respectCast = false } = {}) {
   group.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const buckets = new Map();
@@ -191,15 +195,17 @@ export function bake(group, { shadows = true, keepSources = false } = {}) {
     _m.multiplyMatrices(inv, o.matrixWorld);
     const g = o.geometry.clone();
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    if (lifeTags) g.setAttribute('aLifeU', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(o.userData.lifeU ?? NaN), 1));
     g.morphAttributes = {};
     g.clearGroups();
     g.applyMatrix4(_m);
     if (_m.determinant() < 0) flipWinding(g);
-    if (!buckets.has(o.material)) buckets.set(o.material, []);
-    buckets.get(o.material).push(g);
+    const key = respectCast ? o.material.uuid + (o.castShadow ? ':c' : ':n') : o.material;
+    if (!buckets.has(key)) buckets.set(key, { mat: o.material, cast: !respectCast || o.castShadow, geos: [] });
+    buckets.get(key).geos.push(g);
   });
   const out = new THREE.Group();
-  for (const [mat, geos] of buckets) {
+  for (const { mat, cast, geos } of buckets.values()) {
     const anyNon = geos.some((g) => !g.index);
     const list = anyNon ? geos.map((g) => (g.index ? g.toNonIndexed() : g)) : geos;
     const merged = mergeGeometries(list, false);
@@ -208,7 +214,7 @@ export function bake(group, { shadows = true, keepSources = false } = {}) {
     merged.computeBoundingSphere();
     const m = new THREE.Mesh(merged, mat);
     const transparent = mat.transparent;
-    m.castShadow = shadows && !transparent;
+    m.castShadow = shadows && !transparent && cast;
     m.receiveShadow = !transparent;
     if (transparent) m.renderOrder = 2;
     out.add(m);

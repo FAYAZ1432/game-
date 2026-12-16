@@ -764,3 +764,223 @@ export function bannerTexture() {
   cache.banner = canvasTex(c, { wrap: false });
   return cache.banner;
 }
+
+// =====================================================================
+// Gallery interior: polished marble with brass inlay, silk damask, walnut wainscot, travertine,
+// brushed bronze, and engraved specimen plates.
+// =====================================================================
+
+// Roughness (G) + metalness (B) packed in one texture, the channels three.js reads for each map.
+function packedRM(S, R, Mt) {
+  const c = canvas(S), g = c.getContext('2d'), im = g.createImageData(S, S);
+  for (let i = 0; i < S * S; i++) {
+    const o = i * 4;
+    im.data[o] = 255; im.data[o + 1] = Math.max(0, Math.min(255, R[i] * 255)); im.data[o + 2] = Math.max(0, Math.min(255, Mt[i] * 255)); im.data[o + 3] = 255;
+  }
+  g.putImageData(im, 0, 0);
+  return wrapTex(c, false);
+}
+
+// Book-matched Nero Marquina slabs (2 m) with white veining, brass inlay joints and cream diamond
+// cabochons at the corners. Mirror-polished: very low roughness, the clearcoat does the rest.
+export function marbleFloorMaps() {
+  if (cache.marble) return cache.marble;
+  const S = 1024, T = 2, P = S / T;
+  const w1 = noiseField(256, 4, 5, 701), w2 = noiseField(256, 4, 5, 702), cl = noiseField(256, 3, 4, 703), fine = noiseField(512, 96, 2, 704);
+  const vf1 = noiseField(256, 3, 5, 705), vf2 = noiseField(256, 7, 4, 706);
+  const H = new Float32Array(S * S), C = new Uint8ClampedArray(S * S * 3), R = new Float32Array(S * S), Mt = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x, u = x / S, v = y / S;
+    const sx = Math.floor(x / P), sy = Math.floor(y / P);
+    const fx = x - sx * P, fy = y - sy * P;
+    const e = Math.min(fx, P - fx, fy, P - fy);
+    const f = fine[(y % 512) * 512 + (x % 512)];
+    if (e < 3) { // brass inlay strip between slabs
+      H[i] = 0.5; R[i] = 0.22 + f * 0.08; Mt[i] = 1;
+      C[i * 3] = 184; C[i * 3 + 1] = 144; C[i * 3 + 2] = 84;
+      continue;
+    }
+    if (e < 4.3) { H[i] = 0.3; R[i] = 0.6; Mt[i] = 0; C[i * 3] = C[i * 3 + 1] = C[i * 3 + 2] = 8; continue; } // hairline joint
+    const du = Math.min(fx, P - fx) / P, dv = Math.min(fy, P - fy) / P;
+    // Book-matched slabs: veining is sampled in slab-local coordinates mirrored on odd slabs, so veins
+    // flow continuously and symmetrically across the joints. Veins = the median contour of a
+    // domain-warped fBm (one meandering network, not parallel bands), thinner secondary veins masked.
+    const tu = fx / P, tv = fy / P, lu = sx % 2 ? 1 - tu : tu, lv = sy % 2 ? 1 - tv : tv;
+    const wu = lu + (samp(w1, 256, lu * 0.5, lv * 0.5) - 0.5) * 0.4, wv = lv + (samp(w2, 256, lu * 0.5 + 0.3, lv * 0.5 + 0.6) - 0.5) * 0.4;
+    const r1 = 1 - Math.abs(samp(vf1, 256, wu * 0.5, wv * 0.5) - 0.5) * 2;
+    const r2 = 1 - Math.abs(samp(vf2, 256, wu * 0.7 + 0.2, wv * 0.7 + 0.1) - 0.5) * 2;
+    const c0 = samp(cl, 256, lu * 0.5, lv * 0.5), mask = smooth(0.35, 0.7, c0);
+    const vein = Math.pow(r1, 46) + Math.pow(r1, 10) * 0.1 + Math.pow(r2, 80) * 0.65 * mask + Math.pow(r2, 14) * 0.05 * mask;
+    const cab = du + dv < 0.085;
+    if (cab) { const t = 206 + c0 * 26 - vein * 40; C[i * 3] = t; C[i * 3 + 1] = t * 0.95; C[i * 3 + 2] = t * 0.86; }
+    else { const t = 9 + c0 * 13; C[i * 3] = t * 0.9 + vein * 168; C[i * 3 + 1] = t * 1.04 + vein * 166; C[i * 3 + 2] = t + vein * 158; }
+    H[i] = 0.5 + (f - 0.5) * 0.03 - vein * 0.02;
+    R[i] = (cab ? 0.12 : 0.05) + f * 0.05 + vein * 0.05; Mt[i] = 0;
+  }
+  const maps = mapsFromArrays(S, H, C, R, 1.6);
+  maps.roughnessMap = maps.metalnessMap = packedRM(S, R, Mt);
+  cache.marble = maps;
+  return maps;
+}
+
+// Silk damask wall covering (1.5 m tile, half-drop repeat): the ornament shows mostly through sheen
+// (low roughness motif on a matte ground), with age stains.
+export function damaskMaps() {
+  if (cache.damask) return cache.damask;
+  const S = 512, CW = S / 2, CH = S / 2;
+  const stain = noiseField(256, 3, 4, 721), fine = noiseField(512, 128, 2, 722);
+  const H = new Float32Array(S * S), C = new Uint8ClampedArray(S * S * 3), R = new Float32Array(S * S);
+  const band = (d, w) => smooth(-w, 0, d) * (1 - smooth(0, w, d)); // soft line of half-width w around d = 0
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x, u = x / S, v = y / S;
+    const col = Math.floor(x / CW);
+    const yy = (y + (col % 2) * CH / 2) % S;
+    const cx = ((x % CW) / CW) * 2 - 1, cy = ((yy % CH) / CH) * 2 - 1;
+    const ax = Math.abs(cx), ay = cy;
+    // Central medallion (filled oval with an inner ring), six-lobed palmette petals, corner fleurons, vine.
+    const q = Math.hypot(ax / 0.3, ay / 0.56);
+    let m = 1 - smooth(0.92, 1.0, q);
+    m -= band(q - 0.62, 0.07) * 0.85;
+    const r = Math.hypot(ax, ay), th = Math.atan2(ay, ax);
+    const lobe = 0.38 + 0.6 * Math.pow(Math.abs(Math.cos(2.5 * th)), 2.6);
+    m = Math.max(m, (1 - smooth(lobe - 0.04, lobe, r)) * smooth(0.6, 0.66, r) * (1 - smooth(0.9, 0.96, r)));
+    const fl = (1 - ax) + (1 - Math.abs(ay));
+    m = Math.max(m, 1 - smooth(0.26, 0.31, fl));
+    m = Math.max(m, band(ax - 0.8 - 0.1 * Math.sin(ay * 3.4), 0.03) * (1 - smooth(0.9, 1, Math.abs(ay))));
+    m = Math.max(0, Math.min(1, m));
+    const st = samp(stain, 256, u, v), fn = fine[i];
+    const k = 0.78 + 0.22 * smooth(0.25, 0.75, st);
+    C[i * 3] = (15 + m * 16) * k; C[i * 3 + 1] = (27 + m * 23) * k; C[i * 3 + 2] = (25 + m * 18) * k;
+    R[i] = 0.86 - m * 0.44 + (fn - 0.5) * 0.08;
+    H[i] = 0.5 + m * 0.05 + (fn - 0.5) * 0.04;
+  }
+  cache.damask = mapsFromArrays(S, H, C, R, 1.4, { repeat: [4, 4] });
+  return cache.damask;
+}
+
+// Walnut raised-panel wainscot module (1 m x 1.2 m): stiles / rails / groove / bevel / raised field.
+export function panelMaps() {
+  if (cache.panel) return cache.panel;
+  const S = 512, gv = streakField(256, 3, 48, 3, 731), gh = streakField(256, 48, 3, 3, 732), fig = noiseField(256, 4, 4, 733);
+  const H = new Float32Array(S * S), C = new Uint8ClampedArray(S * S * 3), R = new Float32Array(S * S);
+  const STILE = 0.09 * S, RAIL = (0.11 / 1.2) * S, BEV = 0.04 * S;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x, u = x / S, v = y / S;
+    const dx = Math.min(x, S - x), dy = Math.min(y, S - y);
+    const fX = dx < STILE, fY = dy < RAIL;
+    const e = Math.min(dx - STILE, dy - RAIL);
+    let h;
+    if (fX || fY) h = 1.0;
+    else if (e < 5) h = 0.55;
+    else if (e < 5 + BEV) h = 0.55 + ((e - 5) / BEV) * 0.35;
+    else h = 0.9;
+    const rail = !fX && fY;
+    const g = rail ? samp(gh, 256, u, v) : samp(gv, 256, u, v), fg = samp(fig, 256, u, v);
+    const t = 40 + g * 30 + fg * 12 - (h < 0.6 ? 16 : 0);
+    C[i * 3] = t * 1.05; C[i * 3 + 1] = t * 0.66; C[i * 3 + 2] = t * 0.4;
+    R[i] = 0.3 + g * 0.12 + (h < 0.6 ? 0.25 : 0);
+    H[i] = h;
+  }
+  cache.panel = mapsFromArrays(S, H, C, R, 3.0);
+  return cache.panel;
+}
+
+// Honed travertine: horizontal bedding bands and elongated pores.
+export function travertineMaps() {
+  if (cache.trav) return cache.trav;
+  const S = 512, band = streakField(256, 2, 40, 3, 741), pores = streakField(512, 32, 160, 2, 742), cl = noiseField(256, 4, 3, 743);
+  const H = new Float32Array(S * S), C = new Uint8ClampedArray(S * S * 3), R = new Float32Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x, u = x / S, v = y / S;
+    const b = samp(band, 256, u, v), c = samp(cl, 256, u, v), pore = smooth(0.66, 0.74, pores[i]);
+    H[i] = 0.55 - pore * 0.35 + (b - 0.5) * 0.06;
+    const t = 198 + (b - 0.5) * 34 + c * 14 - pore * 64;
+    C[i * 3] = t; C[i * 3 + 1] = t * 0.93; C[i * 3 + 2] = t * 0.8;
+    R[i] = 0.52 + pore * 0.35 + c * 0.05;
+  }
+  cache.trav = mapsFromArrays(S, H, C, R, 2.2);
+  return cache.trav;
+}
+
+// Brushed metal grain (bronze doors, gilt): fine directional streaks in normal + roughness.
+export function brushedMaps() {
+  if (cache.brushed) return cache.brushed;
+  const S = 256, br = streakField(256, 2, 128, 3, 751), sm = noiseField(256, 6, 3, 752);
+  const H = new Float32Array(S * S), C = new Uint8ClampedArray(S * S * 3).fill(128), R = new Float32Array(S * S);
+  for (let i = 0; i < S * S; i++) { H[i] = br[i] * 0.5; R[i] = 0.26 + br[i] * 0.14 + sm[i] * 0.06; }
+  cache.brushed = mapsFromArrays(S, H, C, R, 0.8);
+  return cache.brushed;
+}
+
+// Soft cove-light wash (bright at the wall, fading into the room), used additively on the ceiling.
+export function washTexture() {
+  if (cache.wash) return cache.wash;
+  const c = canvas2(128, 8), g = c.getContext('2d'); // gradient along u: u = 0 at the wall
+  const gr = g.createLinearGradient(0, 0, 128, 0);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 8);
+  cache.wash = canvasTex(c, { wrap: false });
+  return cache.wash;
+}
+
+// Engraved natural-history plates (one atlas per room): stippled dorsal views computed from the
+// room's real specimen geometry on foxed paper, with a double rule, Arabic name, group and Latin name.
+// plates: [{ pts: Float32Array [x, y, ink]..., name, group, sci }], x/y already in 0..1 of the drawing box.
+export function plateAtlas(plates, { cw = 384, ch = 480 } = {}) {
+  const n = plates.length, W = cw * n, c = canvas2(W, ch), g = c.getContext('2d');
+  const paper = noiseField(256, 6, 4, 761), fox = noiseField(256, 12, 3, 762), fibre = noiseField(512, 160, 2, 763);
+  const im = g.createImageData(W, ch), D = im.data;
+  const box = { x: 34, y: 40, w: cw - 68, h: ch - 150 };
+  plates.forEach((pl, k) => {
+    const dens = new Float32Array(cw * ch);
+    const P = pl.pts;
+    for (let j = 0; j < P.length; j += 3) {
+      const px = box.x + P[j] * box.w, py = box.y + P[j + 1] * box.h;
+      const ix = px | 0, iy = py | 0, fx = px - ix, fy = py - iy, a = P[j + 2];
+      if (ix < 0 || iy < 0 || ix >= cw - 1 || iy >= ch - 1) continue;
+      dens[iy * cw + ix] += a * (1 - fx) * (1 - fy); dens[iy * cw + ix + 1] += a * fx * (1 - fy);
+      dens[(iy + 1) * cw + ix] += a * (1 - fx) * fy; dens[(iy + 1) * cw + ix + 1] += a * fx * fy;
+    }
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const u = x / cw, v = y / ch, o = (y * W + k * cw + x) * 4;
+      const p = samp(paper, 256, u * 1.3 + k * 0.37, v * 1.6), f = samp(fox, 256, u * 2 + k * 0.11, v * 2.4);
+      const fb = fibre[(y % 512) * 512 + ((x + k * 97) % 512)];
+      const edge = Math.min(u, 1 - u, v * 0.8, (1 - v) * 0.8);
+      const vig = 1 - 0.22 * (1 - smooth(0, 0.16, edge));
+      const foxing = smooth(0.7, 0.8, f) * 0.18;
+      let r = 228 * (0.92 + p * 0.1 + (fb - 0.5) * 0.04) * vig, gg = 214 * (0.92 + p * 0.1) * vig, b = 178 * (0.9 + p * 0.1) * vig;
+      r -= foxing * 40; gg -= foxing * 58; b -= foxing * 70;
+      const ink = 1 - Math.exp(-dens[y * cw + x] * 1.35);
+      r = r * (1 - ink) + 46 * ink; gg = gg * (1 - ink) + 32 * ink; b = b * (1 - ink) + 22 * ink;
+      D[o] = r; D[o + 1] = gg; D[o + 2] = b; D[o + 3] = 255;
+    }
+  });
+  g.putImageData(im, 0, 0);
+  plates.forEach((pl, k) => {
+    const x0 = k * cw;
+    g.strokeStyle = 'rgba(60,40,24,0.85)'; g.lineWidth = 2.2; g.strokeRect(x0 + 16, 16, cw - 32, ch - 32);
+    g.lineWidth = 0.8; g.strokeRect(x0 + 22, 22, cw - 44, ch - 44);
+    g.fillStyle = '#3a2716'; g.textAlign = 'center'; g.direction = 'rtl';
+    g.font = '900 30px Cairo, Tahoma, sans-serif';
+    g.fillText(pl.name, x0 + cw / 2, ch - 86);
+    g.font = '600 19px Cairo, Tahoma, sans-serif'; g.fillStyle = '#5a3f26';
+    g.fillText(`${pl.group} · لوحة ${pl.num}`, x0 + cw / 2, ch - 56);
+    if (pl.sci) { g.direction = 'ltr'; g.font = 'italic 18px Georgia, "Times New Roman", serif'; g.fillStyle = '#4a3420'; g.fillText(pl.sci, x0 + cw / 2, ch - 32); }
+  });
+  return canvasTex(c, { wrap: false });
+}
+
+// Street-name blades (two rows: museum street / palm street), reflective green with a white rule.
+export function streetSignTexture() {
+  const c = canvas2(512, 256), g = c.getContext('2d');
+  const rows = [['شارع المتحف', 'Museum St.'], ['شارع النخيل', 'Palm St.']];
+  rows.forEach(([ar, en], r) => {
+    const y0 = r * 128;
+    g.fillStyle = '#0d5a3c'; g.fillRect(0, y0, 512, 128);
+    g.strokeStyle = '#f4f4ee'; g.lineWidth = 5; g.strokeRect(8, y0 + 8, 496, 112);
+    g.fillStyle = '#f4f4ee'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.direction = 'rtl'; g.font = '900 50px Cairo, Tahoma, sans-serif'; g.fillText(ar, 256, y0 + 52);
+    g.direction = 'ltr'; g.font = '600 26px Arial, sans-serif'; g.fillText(en, 256, y0 + 98);
+  });
+  return canvasTex(c, { wrap: false });
+}

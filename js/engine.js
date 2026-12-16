@@ -1,15 +1,14 @@
-// Renderer, scene, image-based lighting (indoor studio PMREM + procedural night PMREM), ACES filmic
+// Renderer, scene, image-based lighting (indoor gallery PMREM + procedural night PMREM), ACES filmic
 // tone mapping, soft PCF shadows, optional bloom + film grain, smooth indoor/outdoor atmosphere
 // transitions, live quality switching and an adaptive pixel ratio (capped at min(devicePixelRatio, 2)).
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { QUALITY, PLAYER, ATMOS } from './config.js';
-import { buildNightEnv } from './atmos.js';
+import { buildNightEnv, buildGalleryEnv } from './atmos.js';
 import * as M from './materials.js';
 
 // Subtle animated film grain + lens vignette, applied after tone mapping (display space).
@@ -47,17 +46,15 @@ export class Engine {
     this.scene.background = new THREE.Color(0x020304);
     this.scene.fog = new THREE.FogExp2(ATMOS.FOG_IN, ATMOS.DENSITY_IN);
 
-    // Image-based lighting: neutral studio room for the gallery, procedural night city outdoors.
-    // Both are 256 px PMREM cube-UV textures => swapping them is a uniform change, not a recompile.
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const room = new RoomEnvironment();
-    this.envIndoor = pmrem.fromScene(room, 0.04).texture;
-    room.dispose();
-    pmrem.dispose();
+    // Image-based lighting (PMREMGenerator): a dim replica of the gallery hall indoors, a procedural
+    // night city outdoors. Both are 256 px PMREM cube-UV textures => swapping them is a uniform
+    // change, not a recompile.
+    this.envIndoor = buildGalleryEnv(this.renderer);
     this.envNight = buildNightEnv(this.renderer);
     this.scene.environment = this.envIndoor;
 
     this.camera = new THREE.PerspectiveCamera(PLAYER.FOV, window.innerWidth / window.innerHeight, 0.05, 160);
+    this.camera.layers.enable(1); // layer 1: the monster (kept out of the moon's cached shadow map)
     this.scene.add(this.camera);
 
     // Atmosphere transition targets.

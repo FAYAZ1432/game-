@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ROOM } from './config.js';
 import * as M from './materials.js';
-import { SHOP_SIGNS, textTexture, prng } from './textures.js';
+import { SHOP_SIGNS, textTexture, prng, streetSignTexture } from './textures.js';
 import { V, taperTube, lathe, ridge, bake, disposeTree } from './geo.js';
 import { easeInCubic } from './util.js';
 
@@ -112,6 +112,41 @@ class Inst {
 }
 
 // ---------- unit prop geometries (built once per town) ----------
+// Shop stock is drawn with an unlit material (like the lit backdrop behind it); per-face shading is
+// baked into vertex colours so boxes still read as solid objects under the shop lights.
+function shaded(g) {
+  const n = g.attributes.normal, c = new Float32Array(n.count * 3);
+  for (let i = 0; i < n.count; i++) {
+    const ny = n.getY(i), nz = n.getZ(i), nx = n.getX(i);
+    const k = ny > 0.5 ? 1.0 : ny < -0.5 ? 0.42 : 0.62 + 0.24 * Math.max(0, nz) + 0.06 * nx;
+    c[i * 3] = c[i * 3 + 1] = c[i * 3 + 2] = k;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return g;
+}
+// Traffic signal: pole + 3-aspect head with visors and a backplate (head faces +z, lenses added apart).
+function signalGeo() {
+  const parts = [
+    [new THREE.CylinderGeometry(0.075, 0.09, 3.3, 12), mtx(0, 1.65, 0)],
+    [new THREE.CylinderGeometry(0.14, 0.16, 0.12, 12), mtx(0, 0.06, 0)],
+    [new THREE.BoxGeometry(0.34, 0.98, 0.26), mtx(0, 3.05, 0.2)],
+    [new THREE.BoxGeometry(0.56, 1.18, 0.02), mtx(0, 3.05, 0.06)],
+    [new THREE.BoxGeometry(0.1, 0.1, 0.24), mtx(0, 3.05, 0.04)],
+  ];
+  for (const y of [3.37, 3.05, 2.73]) parts.push([new THREE.CylinderGeometry(0.13, 0.13, 0.2, 14, 1, true, PI * 0.5, PI), mtx(0, y + 0.02, 0.4, 0, 1, 1, 1, PI / 2)]);
+  return mergeParts(parts);
+}
+function hydrantGeo() {
+  return mergeParts([
+    [new THREE.CylinderGeometry(0.11, 0.13, 0.55, 14), mtx(0, 0.275, 0)],
+    [new THREE.CylinderGeometry(0.15, 0.15, 0.05, 14), mtx(0, 0.06, 0)],
+    [new THREE.SphereGeometry(0.115, 14, 8, 0, PI * 2, 0, PI / 2), mtx(0, 0.55, 0)],
+    [new THREE.CylinderGeometry(0.03, 0.03, 0.06, 8), mtx(0, 0.68, 0)],
+    [new THREE.CylinderGeometry(0.045, 0.045, 0.12, 10), mtx(0.13, 0.38, 0, 0, 1, 1, 1, 0, PI / 2)],
+    [new THREE.CylinderGeometry(0.045, 0.045, 0.12, 10), mtx(-0.13, 0.38, 0, 0, 1, 1, 1, 0, PI / 2)],
+    [new THREE.CylinderGeometry(0.06, 0.06, 0.1, 10), mtx(0, 0.38, 0.12, 0, 1, 1, 1, PI / 2)],
+  ]);
+}
 function windowFrameGeo() {
   const w = 1.25, h = 1.5, t = 0.07, dp = 0.12;
   return mergeParts([
@@ -212,6 +247,22 @@ function carGeos() {
 }
 
 // ---------- Town ----------
+
+// Shop goods per SHOP_SIGNS row: palette, item size ranges [min, max] in metres (w, h, d), share of
+// round items (bottles, jars, cans) and how many flat items are stacked per slot (folded fabric,
+// loaves, boxes). Books pack tight. Everything still goes into the same 3 instanced meshes.
+const GOODS = [0xd23a2a, 0x2a62c8, 0xf2c230, 0xf4f1ea, 0x2f9a4c, 0xe0782a, 0x8a3ab8, 0x1a1a1a, 0x3ab4c8, 0xc8c8c0];
+const STOCK = [
+  { pal: [0xf4f4f0, 0xe4eef4, 0x9ad0e8, 0x7ac89a, 0xf0d0d8, 0xd8e8f8], w: [0.05, 0.12], h: [0.06, 0.16], d: [0.06, 0.12], round: 0.35, stack: [1, 2] },               // pharmacy
+  { pal: [0xc8884a, 0xb87838, 0xd8a060, 0x9a5a28, 0xe8c080], w: [0.14, 0.26], h: [0.06, 0.1], d: [0.1, 0.16], round: 0.1, stack: [1, 3] },                              // bakery
+  { pal: GOODS, w: [0.07, 0.22], h: [0.1, 0.34], d: [0.1, 0.26], round: 0.3, stack: [1, 1] },                                                                        // grocery
+  { pal: [0x5a3a22, 0x8a5a32, 0x2a1a10, 0xc8a070, 0xe8e0d0, 0x6a2a1a], w: [0.08, 0.14], h: [0.1, 0.2], d: [0.08, 0.12], round: 0.5, stack: [1, 1] },                // cafe
+  { pal: [0x7a1a1a, 0x1a3a6a, 0x2a5a2a, 0x6a4a1a, 0x1a1a1a, 0xd8c8a0, 0x5a1a4a, 0x8a6a2a], w: [0.025, 0.055], h: [0.17, 0.3], d: [0.14, 0.2], round: 0, stack: [1, 1], tight: true }, // books
+  { pal: [0x2a4a8a, 0xf4f4f4, 0xc83a3a, 0x3a8ab4, 0x1a1a1a, 0xd8c890], w: [0.05, 0.09], h: [0.12, 0.24], d: [0.05, 0.09], round: 0.7, stack: [1, 1] },               // barber
+  { pal: [0xc8a030, 0xd84a2a, 0x3a7a3a, 0xf0e8d0, 0x8a2a1a], w: [0.08, 0.14], h: [0.1, 0.18], d: [0.08, 0.14], round: 0.6, stack: [1, 1] },                        // restaurant
+  { pal: [0x8a1a2a, 0x1a3a7a, 0x2a6a4a, 0xc8a050, 0x5a2a6a, 0xe8e0d0, 0x3a3a3a, 0xb05a2a], w: [0.3, 0.42], h: [0.05, 0.08], d: [0.24, 0.3], round: 0, stack: [2, 5] }, // tailor (fabric)
+];
+
 export class Town {
   constructor(front = false) {
     this.front = front;
@@ -274,6 +325,17 @@ export class Town {
       blink: new Inst(new THREE.SphereGeometry(0.09, 10, 8), M.amberLamp(), { receive: false }),
       mark: new Inst(new THREE.PlaneGeometry(1, 1).rotateX(-PI / 2), M.markings()),
       manhole: new Inst(new THREE.CylinderGeometry(0.34, 0.34, 0.02, 24), M.metal(0x2a2b2c, 0.6)),
+      // Shop stock (unlit, fake-shaded, instance-coloured): shelving, boxed goods, bottles / cans.
+      shelf: new Inst(shaded(new THREE.BoxGeometry(1, 1, 1)), M.shopStock(), { colors: true, receive: false }),
+      prod: new Inst(shaded(new THREE.BoxGeometry(1, 1, 1)), M.shopStock(), { colors: true, receive: false }),
+      can: new Inst(shaded(new THREE.CylinderGeometry(0.5, 0.5, 1, 10)), M.shopStock(), { colors: true, receive: false }),
+      // Street furniture: signal poles + lenses, fire hydrants, gutter grates.
+      signal: new Inst(signalGeo(), M.paint(0x16181a, 0.45, 0.6), { cast: true }),
+      sigRed: new Inst(new THREE.CircleGeometry(0.1, 16), M.signalOff(0x3a0604), { receive: false }),
+      sigGreen: new Inst(new THREE.CircleGeometry(0.1, 16), M.signalOff(0x032a12), { receive: false }),
+      sigAmber: new Inst(new THREE.CircleGeometry(0.1, 16), this.own(new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.5, 0.12) })), { receive: false }),
+      hydrant: new Inst(hydrantGeo(), M.paint(0xb3221b, 0.42, 0.25), { cast: true }),
+      grate: new Inst(new THREE.BoxGeometry(0.62, 0.02, 0.34), M.metal(0x1c1d1e, 0.55)),
       tire: null, rim: null,
     };
     this._ground();
@@ -283,6 +345,7 @@ export class Town {
     this._cars();
     this._barricades();
     this._markings();
+    this._streetDetails();
     this._facade();
     // Materials that should not cast shadows when merged.
     this.batch.build(this.group, new Set([M.shopInterior(), M.signFace(), M.lampLens(), M.markings()]));
@@ -494,6 +557,40 @@ export class Town {
     B.add(mul_, new THREE.BoxGeometry(gw, 0.08, 0.12), at(w / 2, 0.08, -0.04));
     // Shop floor inside the recess.
     B.add(M.granite(), boxUV(gw, 0.04, 1.55, 1), at(w / 2, T.CURB > 0 ? 0.02 : 0.02, -0.8));
+    // 3D gondola shelving against the back wall, stocked with boxed goods and bottles, plus a counter:
+    // real parallax behind the glass (all instanced => 3 draw calls for every shop in the district).
+    const ST = STOCK[L.sign % STOCK.length], pal = ST.pal;
+    const R2 = prng(Math.floor(w * 977) + L.sign * 31 + (this.front ? 1 : 2)); // own stream: layout stays put
+    const rr = (r) => r[0] + R2() * (r[1] - r[0]);
+    const UW = 1.2, UD = 0.36, pitch = 1.35, units = Math.max(1, Math.floor((gw - 0.5) / pitch));
+    const sx0 = w / 2 - ((units - 1) * pitch) / 2, zs = -1.36;
+    for (let k = 0; k < units; k++) {
+      const ux = sx0 + k * pitch;
+      for (const e of [-1, 1]) I.shelf.push(at(ux + e * (UW / 2 - 0.02), 0.08 + 1.06, zs, 0, 0.04, 2.12, UD), col(0x8e8c86));
+      I.shelf.push(at(ux, 0.08 + 1.06, zs - UD / 2 + 0.01, 0, UW, 2.12, 0.02), col(0x6e6c68));
+      for (const by of [0.24, 0.72, 1.2, 1.68, 2.1]) {
+        I.shelf.push(at(ux, 0.08 + by, zs, 0, UW - 0.04, 0.03, UD), col(0xbab8b0));
+        if (by > 2) continue;
+        let px = ux - UW / 2 + 0.07;
+        for (;;) {
+          const pw = rr(ST.w), pd = rr(ST.d);
+          if (px + pw > ux + UW / 2 - 0.05) break;
+          // One slot: a single item, or a stack of folded/flat goods (fabric, bread, boxes).
+          const round = R2() < ST.round, layers = round ? 1 : Math.round(rr(ST.stack));
+          let y = 0.08 + by + 0.015;
+          for (let j = 0; j < layers; j++) {
+            const ph = rr(ST.h), jw = j ? (R2() - 0.5) * 0.03 : 0;
+            const c = col(pal[Math.floor(R2() * pal.length)]).multiplyScalar(0.65 + R2() * 0.45);
+            (round ? I.can : I.prod).push(at(px + pw / 2 + jw, y + ph / 2, zs + UD / 2 - pd / 2 - 0.02, 0, pw, ph, pd), c);
+            y += ph + 0.002;
+          }
+          px += pw + (ST.tight ? 0.002 + R2() * 0.005 : 0.01 + R2() * 0.035);
+        }
+      }
+    }
+    I.shelf.push(at(0.95, 0.08 + 0.48, -0.75, 0, 0.55, 0.96, 1.15), col(0x5a4636));          // counter
+    I.shelf.push(at(0.95, 0.08 + 0.975, -0.75, 0, 0.6, 0.03, 1.2), col(0xd8d4c8));          // counter top
+    for (let k = 0; k < 3; k++) I.prod.push(at(0.9 + (R2() - 0.5) * 0.3, 0.08 + 0.99 + 0.06, -1.1 + k * 0.32, R2(), 0.14, 0.12, 0.12), col(pal[Math.floor(R2() * pal.length)]));
     // Half-closed roller shutter on some shops.
     if (R() < 0.25) B.add(M.shutter(), boxUV(gw, gh * 0.45, 0.06, 1), at(w / 2, 0.08 + gh - gh * 0.225, -0.12));
     // Sign box + illuminated face.
@@ -642,6 +739,41 @@ export class Town {
     this.batch.add(M.paint(0x8a8d90, 0.4, 0.8), new THREE.BoxGeometry(0.08, 1.4, 0.08), mtx(0.9, 0.7, T.END + 0.45));
   }
 
+  // ---------- traffic signals, street-name signs, hydrants, gutter grates ----------
+  _streetDetails() {
+    const I = this.inst, B = this.batch, C = T.CURB;
+    // Night operation: signals flash amber (one shared material blinks), red / green aspects dark.
+    const head = (m) => {
+      I.signal.push(m);
+      I.sigRed.push(mul(m, mtx(0, 3.39, 0.335)));
+      I.sigAmber.push(mul(m, mtx(0, 3.07, 0.335)));
+      I.sigGreen.push(mul(m, mtx(0, 2.75, 0.335)));
+    };
+    const tex = streetSignTexture();
+    const sm = this.own(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.2, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.32 }));
+    sm.userData.ownTexture = tex;
+    const corners = [[-1, T.CROSS - 0.75], [1, T.CROSS - 0.75], [-1, T.PLAZA + 0.75], [1, T.PLAZA + 0.75]];
+    corners.forEach(([s, z]) => {
+      const x = s * (T.ROAD + 0.75);
+      head(mtx(x, C, z, z < T.CROSS ? PI : 0));          // faces the main street / the plaza
+      head(mtx(x, C, z, s < 0 ? -PI / 2 : PI / 2));      // faces the cross street
+      this.box(x - 0.16, x + 0.16, z - 0.16, z + 0.16);
+      // Street-name blades (two-sided): museum street along z, palm street along x.
+        for (const [ry, r] of [[PI / 2, 0], [0, 1]]) for (const flip of [0, PI]) {
+        B.add(sm, planeUV(1.0, 0.26, 0, r ? 0 : 0.5, 1, r ? 0.5 : 1), mtx(x, C + 2.45 + r * 0.3, z, ry + flip));
+      }
+    });
+    // Fire hydrants on both sidewalks + gutter grates along the curbs of the main street.
+    for (const s of [-1, 1]) {
+      for (let z = T.BLOCK - 6 - (s > 0 ? 7 : 0); z > T.END + 6; z -= 17) {
+        const x = s * (T.ROAD + 0.45);
+        I.hydrant.push(mtx(x, C, z, s < 0 ? PI / 2 : -PI / 2));
+        this.box(x - 0.16, x + 0.16, z - 0.16, z + 0.16);
+      }
+      for (let z = T.CROSS - 4; z > T.END + 3; z -= 11) I.grate.push(mtx(s * (T.ROAD - 0.22), 0.012, z, PI / 2));
+    }
+  }
+
   // ---------- road markings ----------
   _markings() {
     const I = this.inst, y = 0.004;
@@ -774,6 +906,8 @@ export class Town {
     // Amber barricade blinkers (shared material => one uniform change).
     const on = Math.sin(t * 6.3) > 0;
     M.amberLamp().color.setRGB(on ? 4 : 0.25, on ? 1.8 : 0.1, on ? 0.2 : 0.02);
+    const sig = (t % 1.2) < 0.6; // flashing-amber night mode, 50 flashes / min
+    this.inst.sigAmber.mat.color.setRGB(sig ? 3.2 : 0.12, sig ? 1.5 : 0.05, sig ? 0.12 : 0.01);
     if (this.collapseT < 0 || this.collapseT > 7) return;
     this.collapseT += dt;
     const k = easeInCubic(Math.min(1, this.collapseT / 4));

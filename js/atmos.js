@@ -5,8 +5,10 @@
 //  - Volumetric light shafts that follow the spotlight pool indoors (additive cones, no extra lights).
 //  - Light-reactive dust motes wrapped around the camera: they only glow where a spotlight or the
 //    hand-held flashlight passes through them (8 cone tests per mote in the vertex shader).
+//  - Two pre-filtered (PMREM) environments: a dim replica of the gallery hall for reflections indoors
+//    and a night city outdoors.
 import * as THREE from 'three';
-import { ATMOS } from './config.js';
+import { ATMOS, ROOM, PLAYER } from './config.js';
 import * as M from './materials.js';
 
 const SKY_VS = /* glsl */`
@@ -221,7 +223,7 @@ export class Atmos {
 
 // Pre-filtered night environment for reflections outdoors: dark blue zenith, sodium-lit horizon,
 // warm window/shop emitters around the horizon, overhead lamp highlights and the moon.
-// Same PMREM size as the indoor RoomEnvironment, so swapping them never recompiles shaders.
+// Same 256 px PMREM size as the indoor gallery env, so swapping them never recompiles shaders.
 export function buildNightEnv(renderer) {
   const sc = new THREE.Scene();
   const moon = new THREE.Vector3(...ATMOS.MOON_DIR).normalize();
@@ -263,5 +265,85 @@ export function buildNightEnv(renderer) {
   const tex = pmrem.fromScene(sc, 0.02).texture;
   pmrem.dispose();
   box.dispose(); dome.geometry.dispose(); skyMat.dispose(); warm.dispose(); cool.dispose(); lamp.dispose();
+  return tex;
+}
+
+// Pre-filtered gallery environment: a dim replica of the real hall seen from eye height in its
+// centre (black marble floor with the warm pools the exhibit spots throw, damask over walnut
+// wainscot, warm cove lines under the cornice and their ceiling wash, picture-lit plates). Glossy
+// marble, bronze, glass and chitin therefore reflect the room they stand in instead of a studio
+// softbox. Compact emitters (spot lenses, door lamps, signs) are left out on purpose: baked at
+// infinity they would mirror in the floor at the wrong place. The env is kept dim
+// (GALLERY_ENV_GAIN); the gallery's hemisphere light supplies the diffuse fill the old studio env gave.
+export function buildGalleryEnv(renderer) {
+  const sc = new THREE.Scene();
+  const K = ATMOS.GALLERY_ENV_GAIN;
+  const W = ROOM.W / 2, D = ROOM.D / 2, Y0 = -PLAYER.EYE, Y1 = ROOM.H - PLAYER.EYE;
+  const mats = [], geos = [];
+  const mat = (opts) => { const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, ...opts }); mats.push(m); return m; };
+  const flat = (r, g, b) => mat({ color: new THREE.Color(r * K, g * K, b * K) });
+  const grad = mat({ vertexColors: true });
+  const lin = (a, b, t) => a + (b - a) * t;
+  // Plane of size w x h whose vertex colours follow fn(u, v) -> [r, g, b] (u across, v up).
+  const quad = (w, h, segU, segV, fn, m = grad) => {
+    const g = new THREE.PlaneGeometry(w, h, segU, segV);
+    const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const c = fn(pos.getX(i) / w + 0.5, pos.getY(i) / h + 0.5);
+      col[i * 3] = c[0] * K; col[i * 3 + 1] = c[1] * K; col[i * 3 + 2] = c[2] * K;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geos.push(g);
+    return new THREE.Mesh(g, m);
+  };
+  const add = (o, x, y, z, rx = 0, ry = 0) => { o.position.set(x, y, z); o.rotation.set(rx, ry, 0); sc.add(o); return o; };
+  // Radial pool (centre colour fading to black at the rim).
+  const pool = (r, c) => {
+    const g = new THREE.CircleGeometry(r, 32);
+    const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const d = Math.min(1, Math.hypot(pos.getX(i), pos.getY(i)) / r), f = (1 - d * d) ** 2;
+      col[i * 3] = c[0] * f * K; col[i * 3 + 1] = c[1] * f * K; col[i * 3 + 2] = c[2] * f * K;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geos.push(g);
+    return new THREE.Mesh(g, mat({ vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  };
+  const box = new THREE.BoxGeometry(1, 1, 1); geos.push(box);
+  const slab = (m, sx, sy, sz, x, y, z) => { const o = new THREE.Mesh(box, m); o.scale.set(sx, sy, sz); return add(o, x, y, z); };
+  const HW = Y1 - Y0;                     // wall height
+  const WAIN = 1.2 / HW, WASH = 1 - 1.6 / HW;
+  // Side walls: walnut wainscot, damask, warm wash rising to the cove.
+  const wall = (u, v) => {
+    if (v < WAIN) return [0.03, 0.017, 0.009];
+    if (v < WASH) return [0.018, 0.024, 0.022];
+    const t = (v - WASH) / (1 - WASH);
+    return [lin(0.02, 0.16, t * t), lin(0.03, 0.12, t * t), lin(0.027, 0.08, t * t)];
+  };
+  add(quad(ROOM.D, HW, 1, 16, wall), -W, (Y0 + Y1) / 2, 0, 0, Math.PI / 2);
+  add(quad(ROOM.D, HW, 1, 16, wall), W, (Y0 + Y1) / 2, 0, 0, -Math.PI / 2);
+  // End walls (same finish, door surround lit by the door spot).
+  add(quad(ROOM.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, -D);
+  add(quad(ROOM.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, D, 0, Math.PI);
+  // Floor: polished black marble; ceiling: dark coffers with the cove wash along both long edges.
+  add(quad(ROOM.W, ROOM.D, 1, 1, () => [0.011, 0.011, 0.012]), 0, Y0, 0, -Math.PI / 2);
+  add(quad(ROOM.W, ROOM.D, 24, 1, (u) => {
+    const e = Math.max(0, 1 - Math.min(u, 1 - u) * ROOM.W / 2.2), t = e * e * e;
+    return [lin(0.016, 0.14, t), lin(0.015, 0.1, t), lin(0.014, 0.065, t)];
+  }), 0, Y1, 0, Math.PI / 2);
+  // Cove lines (a touch less saturated than the real strip so the ambient stays near-neutral).
+  const cove = flat(1.4, 1.0, 0.6);
+  for (const sx of [-1, 1]) slab(cove, 0.04, 0.05, ROOM.D, sx * (W - 0.12), Y1 - 0.285, 0);
+  for (const sz of [-1, 1]) slab(cove, ROOM.W, 0.05, 0.04, 0, Y1 - 0.285, sz * (D - 0.12));
+  // Pools of light the exhibit spots throw on the floor around the plinths. The spot lenses
+  // themselves are left out: a point emitter baked at infinity would mirror at the wrong place.
+  for (const sx of [-1, 1]) for (const z of [-5.8, 2.2]) add(pool(1.5, [0.2, 0.17, 0.13]), sx * 4.4, Y0 + 0.01, z, -Math.PI / 2);
+  // Picture-lit plates on the side walls.
+  const plate = flat(0.3, 0.26, 0.2);
+  for (const sx of [-1, 1]) for (const z of [-4.35, 4.35]) slab(plate, 0.02, 0.9, 0.72, sx * (W - 0.05), 2.05 - PLAYER.EYE, z);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const tex = pmrem.fromScene(sc, 0.02).texture;
+  pmrem.dispose();
+  geos.forEach((g) => g.dispose()); mats.forEach((m) => m.dispose());
   return tex;
 }

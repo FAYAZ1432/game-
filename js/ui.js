@@ -57,7 +57,7 @@ export class UI {
     requestAnimationFrame(() => { f.style.transition = 'opacity 0.6s'; f.style.opacity = 0; });
   }
   setMuteIcon(m) { $('btn-mute').textContent = m ? '🔇' : '🔊'; $('btn-pause-mute').textContent = m ? 'تشغيل الصوت' : 'كتم الصوت'; }
-  fps(v) { $('fps').textContent = `${v.toFixed(0)} FPS`; }
+  fps(v, dpr) { $('fps').textContent = `${v.toFixed(0)} FPS${dpr ? ` · ×${dpr.toFixed(2)}` : ''}`; }
 
   // Sprint stamina bar (k = 0..1). Turns red while exhausted; DOM writes only on visible change.
   stamina(k, exhausted, dashing) {
@@ -82,23 +82,46 @@ export class UI {
     $('chip-xray').classList.toggle('on', xray);
   }
 
-  // Power slots (HUD) + abilities section (phone).
-  renderPowers(powers, abilities) {
-    this.powers = powers; this.abilities = abilities;
+  // Permanent ability slots (HUD) + "always-active abilities" section (phone). Levels, not counts:
+  // an owned ability is never consumed; actives show a recharge sweep, passives are always on.
+  renderPowers(levels, abilities) {
+    this.powers = levels; this.abilities = abilities;
+    this._cd = {};
     const slot = (type) => {
-      const info = POWERS_INFO[type], n = powers[type] || 0;
-      return `<div class="pslot ${n ? '' : 'empty'}" data-type="${type}" title="${info.name}: ${info.desc}">
-        <span class="pkey">${info.key}</span><span class="picon">${info.icon}</span><span class="pnum">${toAr(n)}</span></div>`;
+      const info = POWERS_INFO[type], lv = levels[type] || 0;
+      const passive = type === 'lung';
+      return `<div class="pslot ${lv ? 'owned ready' : 'empty'} ${passive ? 'passive' : ''}" data-type="${type}" title="${info.name}: ${info.desc}${lv ? ' (قدرة دائمة)' : ''}">
+        <span class="pkey">${info.key}</span><span class="picon">${info.icon}</span>
+        ${lv ? `<span class="pperm">∞</span>${lv > 1 ? `<span class="pnum">${toAr(lv)}</span>` : ''}` : ''}<span class="pcd"></span></div>`;
     };
-    $('powers').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell'].map(slot).join('');
-    const lungs = abilities.filter((a) => a.type === 'lung').length;
+    $('powers').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell', 'lung'].map(slot).join('');
     $('phone-power-grid').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell', 'lung'].map((type) => {
-      const info = POWERS_INFO[type], n = type === 'lung' ? lungs : powers[type] || 0;
-      return `<div class="ppw ${n ? '' : 'empty'}"><b>${info.icon} ${toAr(n)}</b><span>${info.name}</span><small>${info.key}</small></div>`;
+      const info = POWERS_INFO[type], lv = levels[type] || 0;
+      const state = !lv ? 'غير مكتسبة' : type === 'lung' ? 'مفعّلة دائماً ✓' : type === 'shell' ? 'تلقائية دائماً ✓' : 'مفعّلة دائماً ✓';
+      return `<div class="ppw ${lv ? 'owned' : 'empty'}" data-type="${type}"><b>${info.icon}${lv > 1 ? ` <em>م${toAr(lv)}</em>` : ''}</b><span>${info.name}</span><small>${info.key}</small><i class="pstate">${state}</i></div>`;
     }).join('');
     $('phone-abilities').innerHTML = abilities.length
-      ? abilities.slice().reverse().map((a) => `<li><span class="badge">${POWERS_INFO[a.type].icon}</span><div><div class="nm">${a.name}</div><div class="gp">من ${a.from}: ${a.why}</div></div></li>`).join('')
-      : '<li class="locked"><div class="gp">شرّح المعروضات بالنقر عليها لتكسب قدرات.</div></li>';
+      ? abilities.slice().reverse().map((a) => `<li><span class="badge">${POWERS_INFO[a.type].icon}</span><div><div class="nm">${a.name} <span class="perm-tag">دائمة</span></div><div class="gp">من ${a.from}: ${a.why}</div></div></li>`).join('')
+      : '<li class="locked"><div class="gp">شرّح المعروضات بالنقر عليها لتكسب قدرات دائمة.</div></li>';
+  }
+  // Per-frame recharge display (quantised so the DOM is touched only when something visibly changes).
+  updateCooldowns(levels, cd, cdMax, force = false) {
+    for (const type of ['dash', 'web', 'sting', 'cloud', 'shell']) {
+      if (!levels[type]) continue;
+      const k = cd[type] > 0 ? Math.min(1, cd[type] / cdMax(type)) : 0;
+      const secs = Math.ceil(cd[type]);
+      const key = Math.round(k * 72) + ':' + secs;
+      if (!force && this._cd[type] === key) continue;
+      this._cd[type] = key;
+      const el = document.querySelector(`#powers .pslot[data-type="${type}"]`);
+      if (el) {
+        el.style.setProperty('--cd', k.toFixed(3));
+        el.classList.toggle('ready', k === 0);
+        el.querySelector('.pcd').textContent = k > 0 ? toAr(secs) : '';
+      }
+      const ph = document.querySelector(`#phone-power-grid .ppw[data-type="${type}"] .pstate`);
+      if (ph) ph.textContent = k > 0 ? `تُشحن ${toAr(secs)} ث` : type === 'shell' ? 'تلقائية دائماً ✓' : 'مفعّلة دائماً ✓';
+    }
   }
   pulsePower(type) {
     const el = document.querySelector(`#powers .pslot[data-type="${type}"]`);

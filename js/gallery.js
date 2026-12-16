@@ -1,13 +1,17 @@
 // Gallery: builds/disposes rooms on demand (current + next only), owns doors, seals,
-// terminals, exhibit pedestals, the exterior, collision boxes and a fixed spotlight pool
-// (constant light count => no shader recompiles when rooms change).
+// terminals, exhibit pedestals, the two night-time districts (approach + escape), collision boxes
+// and a fixed light rig: 7 pooled spotlights, alarm, moon, hemisphere. The light count never
+// changes, so moving between rooms and the street never recompiles shaders: outdoors the pooled
+// spotlights are re-assigned to the nearest street lamps (cross-faded), the facade floodlight and
+// the lit gallery entrance.
 import * as THREE from 'three';
-import { ROOM, DOOR } from './config.js';
+import { ROOM, DOOR, ATMOS } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, taperTube, bake, disposeTree } from './geo.js';
 import { buildSpecimen, buildOrgans } from './specimens.js';
 import { textTexture } from './textures.js';
+import { Town } from './town.js';
 import { toAr, easeOutCubic, easeInCubic, easeOutBounce } from './util.js';
 
 const { W, D, H, WALL, DOOR_W, DOOR_H } = ROOM;
@@ -46,6 +50,10 @@ function geo() {
   GEO.rubble = new THREE.DodecahedronGeometry(1, 0);
   GEO.stripe = new THREE.PlaneGeometry(DOOR_W / 2 - 0.1, 0.12);
   GEO.lockLamp = new THREE.SphereGeometry(0.11, 16, 12);
+  GEO.base = new THREE.BoxGeometry(0.05, 0.2, D);                         // skirting board
+  GEO.baseEnd = new THREE.BoxGeometry((W - DOOR_W) / 2, 0.2, 0.05);
+  GEO.crown = new THREE.BoxGeometry(0.12, 0.3, D);                        // crown fascia
+  GEO.crownLip = new THREE.BoxGeometry(0.24, 0.06, D);
   Object.values(GEO).forEach((g) => { g.userData.shared = true; });
   return GEO;
 }
@@ -89,12 +97,15 @@ class Room {
 
   _build(gallery) {
     const G = geo(), grp = this.group, z0 = this.z0, z1 = this.z1, zc = this.zc;
+    // Static architecture is collected here and merged into one mesh per material at the end
+    // (walls, floor, ceiling, pillars, beams, trims, frames, pedestals, lamp housings: ~45 meshes -> ~10).
+    const arch = this.arch = new THREE.Group();
     const accent = this.def.accent;
     const wallM = M.wall(), floorM = M.floor();
-    addMesh(grp, G.floor, floorM, 0, 0, zc, { cast: false });
-    addMesh(grp, G.ceil, M.ceiling(), 0, H, zc, { cast: false });
-    addMesh(grp, G.side, wallM, -W / 2 - HALF, H / 2, zc);
-    addMesh(grp, G.side, wallM, W / 2 + HALF, H / 2, zc);
+    addMesh(arch, G.floor, floorM, 0, 0, zc, { cast: false });
+    addMesh(arch, G.ceil, M.ceiling(), 0, H, zc, { cast: false });
+    addMesh(arch, G.side, wallM, -W / 2 - HALF, H / 2, zc);
+    addMesh(arch, G.side, wallM, W / 2 + HALF, H / 2, zc);
     this.colliders.push(box(-W / 2 - WALL, -W / 2, z1, z0, { wall: true }), box(W / 2, W / 2 + WALL, z1, z0, { wall: true }));
 
     // Near wall (solid in room 0, doorway elsewhere) + far wall with doorway.
@@ -102,23 +113,31 @@ class Room {
     const nz = z0 - HALF / 2, fz = z1 + HALF / 2;
     {
       // Every room (including room 0, the gallery entrance) has a doorway + hidden shutter in its near wall.
-      for (const s of [-1, 1]) addMesh(grp, G.endSeg, wallM, s * segX, H / 2, nz);
-      addMesh(grp, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, nz);
+      for (const s of [-1, 1]) addMesh(arch, G.endSeg, wallM, s * segX, H / 2, nz);
+      addMesh(arch, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, nz);
       this.colliders.push(box(-W / 2, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z0 - HALF, z0 + HALF, { wall: true }));
       this._buildShutter(nz);
     }
-    for (const s of [-1, 1]) addMesh(grp, G.endSeg, wallM, s * segX, H / 2, fz);
-    addMesh(grp, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, fz);
+    for (const s of [-1, 1]) addMesh(arch, G.endSeg, wallM, s * segX, H / 2, fz);
+    addMesh(arch, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, fz);
     this.colliders.push(box(-W / 2, -DOOR_W / 2, z1 - HALF, z1 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z1 - HALF, z1 + HALF, { wall: true }));
 
     // Corner pillars, ceiling beams, floor guide strips (accent glow).
     const stripM = M.glow(accent, 0.8);
     for (const s of [-1, 1]) {
-      for (const z of [z0 - 0.3, z1 + 0.3, zc]) addMesh(grp, G.pillar, M.metal(0x15181b, 0.5), s * (W / 2 - 0.3), H / 2, z);
-      addMesh(grp, G.strip, stripM, s * (W / 2 - 0.05), 0.04, zc, { cast: false });
+      for (const z of [z0 - 0.3, z1 + 0.3, zc]) addMesh(arch, G.pillar, M.metal(0x15181b, 0.5), s * (W / 2 - 0.3), H / 2, z);
+      addMesh(arch, G.strip, stripM, s * (W / 2 - 0.05), 0.04, zc, { cast: false });
+    }
+    // Skirting boards + crown moulding (catch grazing light and anchor walls to floor/ceiling).
+    const skirt = M.paint(0x0f1113, 0.42, 0.35), crown = M.paint(0x1a1c1f, 0.6, 0.1);
+    for (const s of [-1, 1]) {
+      addMesh(arch, G.base, skirt, s * (W / 2 - 0.025), 0.1, zc, { cast: false });
+      addMesh(arch, G.crown, crown, s * (W / 2 - 0.06), H - 0.15, zc, { cast: false });
+      addMesh(arch, G.crownLip, crown, s * (W / 2 - 0.12), H - 0.33, zc, { cast: false });
+      for (const z of [z0 - HALF - 0.025, z1 + HALF + 0.025]) addMesh(arch, G.baseEnd, skirt, s * segX, 0.1, z, { cast: false });
     }
     for (let k = 0; k < 4; k++) {
-      const b = addMesh(grp, G.beam, M.metal(0x101214, 0.6), 0, H - 0.25, z0 - 2 - k * 4.6, { cast: false });
+      const b = addMesh(arch, G.beam, M.metal(0x101214, 0.6), 0, H - 0.25, z0 - 2 - k * 4.6, { cast: false });
       b.rotation.z = Math.PI / 2; b.scale.set(3, W, 3);
     }
 
@@ -127,6 +146,8 @@ class Room {
     this._buildTerminal();
     this.def.exhibits.forEach((ex, i) => this._buildExhibit(ex, i));
     if (this.last) this._buildExitDecor(fz);
+    grp.add(bake(arch, { keepSources: true }));
+    this.arch = null;
   }
 
   _buildShutter(nz) {
@@ -155,8 +176,8 @@ class Room {
   _buildDoor(fz) {
     const G = geo(), grp = this.group;
     const frameM = M.metal(0x2a2f34, 0.3);
-    for (const s of [-1, 1]) addMesh(grp, G.frameV, frameM, s * (DOOR_W / 2 + 0.11), DOOR_H / 2, this.z1);
-    addMesh(grp, G.frameH, frameM, 0, DOOR_H + 0.11, this.z1);
+    for (const s of [-1, 1]) addMesh(this.arch, G.frameV, frameM, s * (DOOR_W / 2 + 0.11), DOOR_H / 2, this.z1);
+    addMesh(this.arch, G.frameH, frameM, 0, DOOR_H + 0.11, this.z1);
     const leafM = this.last ? M.metal(0x3a2a1a, 0.38) : M.metal(0x30363c, 0.34);
     const stripeM = M.glow(0xffb000, 0.9);
     this.leaves = [];
@@ -258,8 +279,8 @@ class Room {
     const x = sx, z = this.z0 - sz;
     const ped = new THREE.Group();
     ped.position.set(x, 0, z);
-    addMesh(ped, G.pedestal, M.marble(), 0, 0, 0);
-    addMesh(ped, G.ring, M.glow(this.def.accent, 1.0), 0, 1.0, 0, { cast: false });
+    addMesh(this.arch, G.pedestal, M.marble(), x, 0, z);
+    addMesh(this.arch, G.ring, M.glow(this.def.accent, 1.0), x, 1.0, z, { cast: false });
     const turntable = new THREE.Group();
     turntable.position.y = 1.0;
     addMesh(turntable, G.disc, M.metal(0x0e1012, 0.25), 0, 0.015, 0);
@@ -280,7 +301,7 @@ class Room {
     const lampM = this.own(ownGlow(0xfff2d8, 3));
     const lamp = new THREE.Group();
     lamp.position.set(x + face * 1.2, H - 0.35, z + 0.8);
-    addMesh(lamp, G.lampHouse, M.metal(0x111315, 0.5), 0, 0, 0, { cast: false });
+    addMesh(this.arch, G.lampHouse, M.metal(0x111315, 0.5), lamp.position.x, lamp.position.y, lamp.position.z, { cast: false });
     addMesh(lamp, G.lampDisc, lampM, 0, -0.14, 0, { cast: false });
     grp.add(lamp);
     this.lamps.push({ mat: lampM, base: 3, flicker: Math.random() < 0.35 });
@@ -314,7 +335,7 @@ class Room {
       ex.spec.parent.add(ex.organs);
     }
     const ghost = M.glass(0x9fe8ff, 0.12);
-    ex.spec.children.forEach((m) => { m.material = layer === 0 ? m.userData.orig : ghost; m.visible = layer < 2; m.castShadow = layer === 0; });
+    ex.spec.children.forEach((m) => { m.material = layer === 0 ? m.userData.orig : ghost; m.visible = m.userData.hair ? layer === 0 : layer < 2; m.castShadow = layer === 0 && !m.userData.hair; });
     if (ex.organs) ex.organs.visible = layer > 0;
     ex.layer = layer;
   }
@@ -372,154 +393,60 @@ class Room {
 }
 const lerpN = (a, b, t) => a + (b - a) * t;
 
-// ---------- Exterior (built for the final escape) ----------
-class Exterior {
-  // front=false: escape field behind the last room. front=true: approach field before the entrance.
-  constructor(front = false) {
-    this.front = front;
-    this.group = new THREE.Group();
-    this.z = front ? 0 : -ROOM.COUNT * D; // world z of the facade plane
-    this.colliders = [];
-    this.ownMats = [];
-    this.collapsed = false;
-    this._build();
-  }
-  _build() {
-    const z = 0, grp = this.group; // built in local space (outside = -z), then placed/rotated
-    const groundG = new THREE.PlaneGeometry(90, 70, 40, 30).rotateX(-Math.PI / 2);
-    const pos = groundG.attributes.position;
-    for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), zz = pos.getZ(i); const d = Math.hypot(x, zz + 35); pos.setY(i, d > 12 ? Math.sin(x * 0.3) * Math.cos(zz * 0.25) * 0.4 + (d - 12) * 0.02 : 0); }
-    groundG.computeVertexNormals();
-    scaleUV(groundG, 12, 10);
-    const ground = new THREE.Mesh(groundG, M.ground());
-    ground.position.set(0, -0.01, z - 35);
-    ground.receiveShadow = true;
-    grp.add(ground);
-    // Path of stone slabs toward safety
-    for (let i = 0; i < 14; i++) {
-      const s = new THREE.Mesh(UNIT.box, M.rock());
-      s.position.set(Math.sin(i * 0.6) * 0.4, 0.02, z - 2 - i * 1.6);
-      s.scale.set(1.6, 0.06, 1.1); s.rotation.y = Math.sin(i) * 0.15; s.receiveShadow = true;
-      s.userData.sharedGeo = true;
-      grp.add(s);
-    }
-    // Facade (exterior face of the gallery) with a doorway.
-    this.facade = new THREE.Group();
-    const fw = 44, fh = 11, depth = 0.6;
-    const facM = M.wall();
-    const parts = [[-(fw / 2 + DOOR_W / 2) / 2 - 0.0, (fw / 2 - DOOR_W / 2)], [(fw / 2 + DOOR_W / 2) / 2, (fw / 2 - DOOR_W / 2)]];
-    this.facadePieces = [];
-    for (const [cx, w] of parts) {
-      const m = new THREE.Mesh(scaleUV(new THREE.BoxGeometry(w, fh, depth), w / 6, fh / 6), facM);
-      m.position.set(cx, fh / 2, z - depth / 2 - 0.0);
-      m.castShadow = m.receiveShadow = true;
-      this.facade.add(m); this.facadePieces.push(m);
-    }
-    const top = new THREE.Mesh(scaleUV(new THREE.BoxGeometry(DOOR_W, fh - DOOR_H, depth), 1, 1), facM);
-    top.position.set(0, DOOR_H + (fh - DOOR_H) / 2, z - depth / 2);
-    top.castShadow = true;
-    this.facade.add(top); this.facadePieces.push(top);
-    // Roof cornice + columns
-    const corn = new THREE.Mesh(new THREE.BoxGeometry(fw + 1, 0.6, 1.4), M.metal(0x1a1d20, 0.6));
-    corn.position.set(0, fh + 0.3, z - 0.5);
-    this.facade.add(corn); this.facadePieces.push(corn);
-    for (let i = -3; i <= 3; i++) {
-      if (i === 0) continue;
-      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, fh, 20), M.marble());
-      c.position.set(i * 3.2, fh / 2, z - depth - 0.4);
-      c.castShadow = true;
-      this.facade.add(c); this.facadePieces.push(c);
-    }
-    const tex = textTexture([{ text: 'معرض المفصليات', size: 110, weight: 900, color: '#e8efe9' }], { w: 1024, h: 200, bg: 'rgba(0,0,0,0)', border: null });
-    const sm = new THREE.MeshStandardMaterial({ map: tex, transparent: true, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25 });
-    this.ownMats.push(sm); sm.userData.ownTexture = tex;
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(9, 1.75), sm);
-    sign.position.set(0, fh - 1.6, z - depth - 0.02);
-    sign.rotation.y = Math.PI;
-    this.facade.add(sign); this.facadePieces.push(sign);
-    grp.add(this.facade);
-    // Dead trees (merged into a single mesh).
-    const treeG = new THREE.Group(), bark = M.chitin(0x1a1410, { rough: 0.95, clear: 0, bump: 1.5 });
-    const branch = (p, dir, len, r, depthN) => {
-      const e = p.clone().addScaledVector(dir, len);
-      const mid = p.clone().lerp(e, 0.5).add(V((Math.random() - 0.5) * 0.3, 0, (Math.random() - 0.5) * 0.3));
-      treeG.add(new THREE.Mesh(taperTube([p, mid, e], (t) => r * (1 - t * 0.6), { tubular: 6, radial: 6 }), bark));
-      if (depthN > 0) for (let k = 0; k < 2; k++) {
-        const nd = dir.clone().add(V((Math.random() - 0.5) * 1.4, 0.3 + Math.random() * 0.3, (Math.random() - 0.5) * 1.4)).normalize();
-        branch(e, nd, len * 0.68, r * 0.55, depthN - 1);
-      }
-    };
-    [[-9, -8], [8, -12], [-14, -20], [12, -24], [-5, -30], [16, -6], [-18, -10]].forEach(([x, zz]) => branch(V(x, 0, z + zz), V(0, 1, 0), 2.6 + Math.random(), 0.22, 3));
-    grp.add(bake(treeG));
-    // Invisible bounds so the player stays on the escape field.
-    this.colliders.push(box(-24, -22, z - 60, z), box(22, 24, z - 60, z), box(-24, 24, z - 62, z - 60));
-    this.colliders.push(box(-22, -DOOR_W / 2, z - 0.7, z), box(DOOR_W / 2, 22, z - 0.7, z));
-    // Place the field in the world and convert colliders to world space.
-    this.group.position.z = this.z;
-    if (this.front) this.group.rotation.y = Math.PI;
-    this.colliders = this.colliders.map((c) => this.front
-      ? box(-c.maxX, -c.minX, this.z - c.maxZ, this.z - c.minZ)
-      : box(c.minX, c.maxX, c.minZ + this.z, c.maxZ + this.z));
-    this.collapseT = -1;
-  }
-  startCollapse() { this.collapseT = 0; this.colliders.push(box(-DOOR_W / 2, DOOR_W / 2, this.z - 1.2, this.z, { seal: true })); }
-  update(dt) {
-    if (this.collapseT < 0 || this.collapseT > 6) return;
-    this.collapseT += dt;
-    const k = easeInCubic(Math.min(1, this.collapseT / 4));
-    this.facadePieces.forEach((p, i) => {
-      p.position.y -= dt * k * (3 + (i % 3)) ;
-      p.rotation.x += dt * k * 0.12 * ((i % 2) ? 1 : -1);
-      p.rotation.z += dt * k * 0.05 * ((i % 3) - 1);
-    });
-  }
-  dispose() {
-    disposeTree(this.group);
-    this.ownMats.forEach((m) => { if (m.userData.ownTexture) m.userData.ownTexture.dispose(); m.dispose(); });
-    this.group.removeFromParent();
-  }
-}
-
 // ---------- Gallery manager ----------
+const MOON_DIR = new THREE.Vector3(...ATMOS.MOON_DIR).normalize();
 export class Gallery {
   constructor(engine) {
     this.engine = engine;
     this.scene = engine.scene;
     this.rooms = new Map();
-    this.exterior = null;
+    this.front = null;        // approach district (in front of the entrance)
+    this.exterior = null;     // escape district (behind the last room)
+    this.outdoorTown = null;  // district whose lamps currently own the spotlight pool
+    this.quality = null;
     // Fixed light rig.
     this.hemi = new THREE.HemisphereLight(0x8aa0b0, 0x1a1410, 0.1);
     this.scene.add(this.hemi);
     this.spots = [];
     for (let i = 0; i < 7; i++) {
-      const s = new THREE.SpotLight(0xfff0dc, 0, 0, 0.42, 0.65, 2);
+      const s = new THREE.SpotLight(0xfff0dc, 0, 18, 0.42, 0.65, 2);
       s.shadow.bias = -0.0004; s.shadow.normalBias = 0.02;
-      s.shadow.camera.near = 0.5; s.shadow.camera.far = 14;
+      s.shadow.camera.near = 0.3;
+      s.shadow.radius = 3.5;          // soft PCF penumbra (Vogel disk)
+      s.userData = { want: null, lamp: null, k: 0 };
       this.scene.add(s, s.target);
       this.spots.push(s);
     }
     this.alarm = new THREE.PointLight(0xff1010, 0, 22, 1.6);
     this.scene.add(this.alarm);
-    this.moon = new THREE.DirectionalLight(0x9ab4ff, 0);
-    this.moon.position.set(-30, 40, -200);
-    this.moon.target.position.set(0, 0, -200);
+    // Moonlight: cool key light outdoors; its shadow frustum follows the player (high preset only).
+    this.moon = new THREE.DirectionalLight(0x9db4ff, 0);
+    const sc = this.moon.shadow.camera;
+    sc.left = -34; sc.right = 34; sc.top = 34; sc.bottom = -34; sc.near = 1; sc.far = 150;
+    this.moon.shadow.bias = -0.0004; this.moon.shadow.normalBias = 0.05; this.moon.shadow.radius = 2.5;
     this.scene.add(this.moon, this.moon.target);
     this.current = 0;
+    this.assignT = 0;
   }
 
   applyQuality(q) {
+    this.quality = q;
     this.spots.forEach((s, i) => {
       s.castShadow = q.shadows && i < q.shadowSpots;
       s.shadow.mapSize.set(q.shadowSize / 2, q.shadowSize / 2);
       if (s.shadow.map) { s.shadow.map.dispose(); s.shadow.map = null; }
     });
+    this.moon.castShadow = q.shadows && q.moonShadow;
+    this.moon.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+    if (this.moon.shadow.map) { this.moon.shadow.map.dispose(); this.moon.shadow.map = null; }
+    this.moon.shadow.autoUpdate = !!this.outdoorTown;
   }
 
   room(i) { return this.rooms.get(i); }
 
   ensure(i) {
-    if (i < 0) { if (!this.front) { this.front = new Exterior(true); this.scene.add(this.front.group); } return this.front; }
-    if (i >= ROOM.COUNT) { if (!this.exterior) { this.exterior = new Exterior(); this.scene.add(this.exterior.group); } return this.exterior; }
+    if (i < 0) { if (!this.front) { this.front = new Town(true); this.scene.add(this.front.group); } return this.front; }
+    if (i >= ROOM.COUNT) { if (!this.exterior) { this.exterior = new Town(false); this.scene.add(this.exterior.group); } return this.exterior; }
     if (!this.rooms.has(i)) { const r = new Room(i, this); this.rooms.set(i, r); this.scene.add(r.group); }
     return this.rooms.get(i);
   }
@@ -529,27 +456,43 @@ export class Gallery {
     if (r) { r.dispose(); this.rooms.delete(i); }
   }
 
-  disposeFront() { if (this.front) { this.front.dispose(); this.front = null; } }
-
-  // Moonlight over the active outdoor field (front approach or back escape).
-  setMoon(intensity, front) {
-    this.moon.intensity = intensity;
-    const z = front ? 20 : -ROOM.COUNT * D - 20;
-    this.moon.position.set(-30, 40, z + (front ? 40 : -20));
-    this.moon.target.position.set(0, 0, z);
+  disposeFront() {
+    if (!this.front) return;
+    if (this.outdoorTown === this.front) this.outdoorTown = null;
+    this.front.dispose(); this.front = null;
   }
 
-  disposeAll() {
-    this.disposeFront();
+  // Night street lighting: moon + sky fill on, spot pool handed to the nearest lamps.
+  setOutdoor(town) {
+    this.outdoorTown = town;
+    this.hemi.color.setHex(0x3a4560); this.hemi.groundColor.setHex(0x1a1410); this.hemi.intensity = 0.32;
+    this.moon.intensity = 0.55;
+    this.moon.shadow.autoUpdate = true;
+    this.alarm.intensity = 0;
+    this.spots.forEach((s) => { s.intensity = 0; s.userData.want = null; s.userData.lamp = null; s.userData.k = 0; });
+    this.assignT = 0;
+  }
+  // Back inside: gallery fill, moon off (its shadow map stops updating), spots back on exhibits.
+  setIndoor(i) {
+    this.outdoorTown = null;
+    this.hemi.color.setHex(0x8aa0b0); this.hemi.groundColor.setHex(0x1a1410); this.hemi.intensity = 0.1;
+    this.moon.intensity = 0;
+    this.moon.shadow.autoUpdate = false;
+    this.focus(i);
+  }
+
+  disposeAll({ keepFront = false } = {}) {
+    if (!keepFront) this.disposeFront();
     [...this.rooms.keys()].forEach((k) => this.disposeRoom(k));
     if (this.exterior) { this.exterior.dispose(); this.exterior = null; }
+    this.outdoorTown = null;
   }
 
   // Point the spotlight pool at the current room's exhibits/terminal/door (+ spill into next).
   focus(i) {
     this.current = i;
     const r = this.rooms.get(i);
-    this.spots.forEach((s) => { s.intensity = 0; });
+    this.spots.forEach((s) => { s.intensity = 0; s.distance = 18; s.penumbra = 0.65; s.decay = 2; });
     if (!r) return;
     let k = 0;
     const order = [...r.exhibits];
@@ -570,6 +513,65 @@ export class Gallery {
     this.alarm.position.set(0, H - 0.6, r.zc);
   }
 
+  // Outdoors: keep lamps that stay among the nearest, hand freed spots to newly-near lamps.
+  _assignLamps(p) {
+    const town = this.outdoorTown, N = ATMOS.LAMP_SPOTS + (town.front ? 0 : 1);
+    const near = town.lampsWorld.map((l, i) => [i, (l.p.x - p.x) ** 2 + (l.p.z - p.z) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, N).map((e) => e[0]);
+    const want = new Set(near), free = [];
+    for (let i = 0; i < N; i++) {
+      const u = this.spots[i].userData;
+      if (u.want !== null && want.has(u.want)) want.delete(u.want); else free.push(u);
+    }
+    const rest = [...want];
+    free.forEach((u, j) => { u.want = rest[j] ?? null; });
+  }
+
+  _updateOutdoor(dt, t, p) {
+    const town = this.outdoorTown, N = ATMOS.LAMP_SPOTS + (town.front ? 0 : 1);
+    this.assignT -= dt;
+    if (this.assignT <= 0) { this.assignT = 0.25; this._assignLamps(p); }
+    for (let i = 0; i < N; i++) {
+      const s = this.spots[i], u = s.userData;
+      if (u.lamp !== u.want) {
+        u.k = Math.max(0, u.k - dt * 5);
+        if (u.k === 0) {
+          u.lamp = u.want;
+          const L = u.lamp !== null ? town.lampsWorld[u.lamp] : null;
+          if (L) { s.position.copy(L.p); s.target.position.copy(L.t); }
+          s.angle = 0.98; s.penumbra = 0.8; s.distance = 30; s.decay = 2; s.color.setHex(0xffc58c);
+        }
+      } else if (u.lamp !== null) u.k = Math.min(1, u.k + dt * 3);
+      // Sodium-lamp shimmer: a slight per-lamp mains flicker.
+      const fl = 0.96 + 0.04 * Math.sin(t * 50 + i * 1.7) * Math.sin(t * 3.1 + i);
+      s.intensity = u.lamp !== null ? ATMOS.LAMP_INTENSITY * u.k * fl : 0;
+    }
+    // Facade floodlight (warm grazing light up the museum front).
+    const f = this.spots[N], F = town.facadeLightWorld;
+    f.position.copy(F.p); f.target.position.copy(F.t);
+    f.intensity = town.collapseT >= 0 ? Math.max(0, 160 * (1 - town.collapseT / 2.5)) : 160;
+    f.angle = 0.62; f.penumbra = 0.55; f.distance = 40; f.decay = 2; f.color.setHex(0xffd6a6);
+    // Lit gallery entrance seen through the open door during the approach.
+    if (town.front && N + 1 < this.spots.length) {
+      const e = this.spots[N + 1];
+      e.position.set(0, H - 0.4, -2.6); e.target.position.set(0, 0, -7.5);
+      e.intensity = 30; e.angle = 0.8; e.penumbra = 0.6; e.distance = 18; e.decay = 2; e.color.setHex(0xcfe0ff);
+    }
+    // Moon shadow frustum tracks the player (snapped to 2 m to avoid shimmering edges).
+    const mx = Math.round(p.x / 2) * 2, mz = Math.round(p.z / 2) * 2;
+    this.moon.target.position.set(mx, 0, mz);
+    this.moon.position.set(mx, 0, mz).addScaledVector(MOON_DIR, 70);
+  }
+
+  // Ground height / surface type under a world position (sidewalk curbs, plaza, gallery tiles).
+  groundAt(x, z) {
+    for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.heightAt(x, z);
+    return 0;
+  }
+  surfaceAt(x, z) {
+    for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.surfaceAt(x, z);
+    return 'tile';
+  }
+
   colliders() {
     const out = [];
     this.rooms.forEach((r) => out.push(...r.colliders));
@@ -583,9 +585,22 @@ export class Gallery {
     return r ? r.hits : [];
   }
 
-  update(dt, t) {
+  // Occlusion by design: only the current room (+ the previous one while it is being torn down, + the
+  // next one once its door opens) and the district you can actually see are drawn / cast shadows.
+  _cull() {
+    const c = this.current, cur = this.rooms.get(c);
+    const doorOpen = !!cur && cur.doorState !== 'locked';
+    this.rooms.forEach((r, i) => { r.group.visible = i === c || i === c - 1 || (i === c + 1 && doorOpen); });
+    if (this.exterior) this.exterior.group.visible = c >= ROOM.COUNT || (c === ROOM.COUNT - 1 && doorOpen);
+    if (this.front) this.front.group.visible = c <= 0;
+  }
+
+  update(dt, t, playerPos) {
+    this._cull();
     this.rooms.forEach((r) => r.update(dt, t));
-    this.exterior?.update(dt);
+    this.front?.update(dt, t);
+    this.exterior?.update(dt, t);
+    if (this.outdoorTown && playerPos) this._updateOutdoor(dt, t, playerPos);
   }
 }
 

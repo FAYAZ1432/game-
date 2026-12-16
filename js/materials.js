@@ -9,18 +9,21 @@ const once = (key, make) => {
   return cache.get(key);
 };
 
-// Chitin: physical material with clearcoat lacquer + micro-bump normal map.
+// Chitin: physical material with clearcoat lacquer, punctate micro-relief normal map and a
+// roughness-variation map (breaks up highlights like real cuticle wax / wear).
 export function chitin(color, o = {}) {
   const key = `chitin:${color}:${JSON.stringify(o)}`;
   return once(key, () => {
+    const t = TX.chitinMaps();
     const m = new THREE.MeshPhysicalMaterial({
       color,
       roughness: o.rough ?? 0.42,
+      roughnessMap: t.roughnessMap,
       metalness: o.metal ?? 0.05,
       clearcoat: o.clear ?? 0.85,
       clearcoatRoughness: o.clearRough ?? 0.22,
-      normalMap: TX.chitinNormal(),
-      normalScale: new THREE.Vector2(o.bump ?? 0.35, o.bump ?? 0.35),
+      normalMap: t.normalMap,
+      normalScale: new THREE.Vector2((o.bump ?? 0.35) * 1.4, (o.bump ?? 0.35) * 1.4),
       sheen: o.sheen ?? 0,
       sheenColor: new THREE.Color(o.sheenColor ?? 0xffffff),
       sheenRoughness: 0.6,
@@ -35,16 +38,25 @@ export function chitin(color, o = {}) {
       side: o.side ?? THREE.FrontSide,
       flatShading: !!o.flat,
     });
+    m.userData.hairOK = !o.opacity; // setae may be grown on opaque cuticle
     return m;
   });
 }
 
-// Compound eye: faceted dark glossy with iridescent sheen.
-export const eye = (color = 0x0a0a0a, glow = 0x000000) => once(`eye:${color}:${glow}`, () => new THREE.MeshPhysicalMaterial({
-  color, roughness: 0.18, metalness: 0.2, clearcoat: 1, clearcoatRoughness: 0.05,
-  iridescence: 0.8, iridescenceIOR: 1.8, flatShading: true,
-  emissive: new THREE.Color(glow), emissiveIntensity: glow ? 2.2 : 0,
-}));
+// Compound eye: thousands of hexagonal ommatidia (facet normal map), wet clearcoat and thin-film sheen.
+export const eye = (color = 0x0a0a0a, glow = 0x000000) => once(`eye:${color}:${glow}`, () => {
+  const t = TX.facetMaps();
+  return new THREE.MeshPhysicalMaterial({
+    color, roughness: 1, roughnessMap: t.roughnessMap, metalness: 0.15,
+    normalMap: t.normalMap, normalScale: new THREE.Vector2(1.1, 1.1),
+    clearcoat: 1, clearcoatRoughness: 0.04,
+    iridescence: 0.7, iridescenceIOR: 1.75, iridescenceThicknessMinimum: 200, iridescenceThicknessMaximum: 520,
+    emissive: new THREE.Color(glow), emissiveIntensity: glow ? 2.2 : 0,
+  });
+});
+
+// Setae (bristles / hairs) on the cuticle.
+export const hair = (color = 0x2a1a0e) => once(`hair:${color}`, () => new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0 }));
 
 export const wing = () => once('wing', () => new THREE.MeshPhysicalMaterial({
   map: TX.wingTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false,
@@ -125,6 +137,91 @@ export const ground = () => once('ground', () => {
   const m = new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normalMap, color: 0x4a5a48, roughness: 1 });
   return m;
 });
+
+// ---------- Town / exterior ----------
+const pbr = (key, maps, extra = {}) => once(key, () => {
+  const t = maps();
+  return new THREE.MeshStandardMaterial({ map: t.map, roughnessMap: t.roughnessMap, normalMap: t.normalMap, roughness: 1, metalness: 0, ...extra });
+});
+export const asphalt = () => pbr('asphalt', TX.asphaltMaps, { normalScale: new THREE.Vector2(0.9, 0.9) });
+export const pavers = () => pbr('pavers', TX.paverMaps, { normalScale: new THREE.Vector2(1, 1) });
+export const slabs = () => pbr('slabs', TX.slabMaps, { normalScale: new THREE.Vector2(0.8, 0.8) });
+export const plaster = () => pbr('plaster', TX.plasterMaps, { vertexColors: true, normalScale: new THREE.Vector2(0.9, 0.9) });
+export const concrete = () => pbr('concrete', TX.plasterMaps, { color: 0x8f8d86, normalScale: new THREE.Vector2(1.2, 1.2) });
+export const stoneBlocks = () => pbr('stoneBlocks', TX.stoneBlockMaps, { normalScale: new THREE.Vector2(1, 1) });
+export const granite = () => once('granite', () => {
+  const t = TX.slabMaps();
+  return new THREE.MeshPhysicalMaterial({ map: t.map, normalMap: t.normalMap, color: 0x3a3836, roughness: 0.35, clearcoat: 0.4, clearcoatRoughness: 0.2 });
+});
+export const wood = () => pbr('wood', TX.woodMaps, { normalScale: new THREE.Vector2(0.6, 0.6) });
+export const bark = () => pbr('bark', TX.barkMaps, { normalScale: new THREE.Vector2(1.2, 1.2) });
+export const frond = () => once('frond', () => new THREE.MeshStandardMaterial({ map: TX.frondTexture(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.7 }));
+export const paint = (color, rough = 0.55, metal = 0.3) => once(`paint:${color}:${rough}:${metal}`, () => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }));
+export const vertexPaint = (rough = 0.6) => once(`vpaint:${rough}`, () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rough, metalness: 0.1 }));
+export const carPaint = () => once('carPaint', () => new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.05 }));
+export const tintedGlass = () => once('tintedGlass', () => new THREE.MeshPhysicalMaterial({ color: 0x0b0f14, roughness: 0.04, metalness: 0.1, envMapIntensity: 1.6 }));
+export const windowDark = () => once('winDark', () => new THREE.MeshPhysicalMaterial({ color: 0x0d1218, roughness: 0.06, metalness: 0.05, envMapIntensity: 1.5, specularIntensity: 1 }));
+export const windowLit = () => once('winLit', () => new THREE.MeshBasicMaterial({ map: TX.windowLitTexture(), color: 0xffffff }));
+export const shopGlass = () => once('shopGlass', () => new THREE.MeshPhysicalMaterial({ color: 0x9fb6bf, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.16, depthWrite: false, envMapIntensity: 2.2 }));
+export const shopInterior = () => once('shopInt', () => new THREE.MeshBasicMaterial({ map: TX.shopAtlas(), color: new THREE.Color(0.66, 0.63, 0.58) }));
+export const signFace = () => once('signFace', () => new THREE.MeshBasicMaterial({ map: TX.signAtlas(), color: new THREE.Color(1.5, 1.5, 1.5) }));
+export const lampLens = () => once('lampLens', () => new THREE.MeshBasicMaterial({ color: new THREE.Color(7, 5.4, 3.6) }));
+export const amberLamp = () => once('amberLamp', () => new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 1.8, 0.2) }));
+export const tailLight = () => once('tailLight', () => new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 0.05, 0.03) }));
+export const headLight = () => once('headLight', () => new THREE.MeshPhysicalMaterial({ color: 0xdde6ee, roughness: 0.05, clearcoat: 1, transmission: 0, envMapIntensity: 2 }));
+export const markings = () => once('markings', () => new THREE.MeshStandardMaterial({ color: 0xd6d3c4, roughness: 0.62, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+export const lightPool = () => once('lightPool', () => new THREE.MeshBasicMaterial({ map: TX.lightPoolTexture(), color: 0xffc58a, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+export const mashrabiya = () => once('mash', () => new THREE.MeshStandardMaterial({ alphaMap: TX.mashrabiyaTexture(), alphaTest: 0.5, color: 0x7a4a26, roughness: 0.7, side: THREE.DoubleSide }));
+export const stripes = () => once('stripes', () => new THREE.MeshStandardMaterial({ map: TX.stripeTexture(), roughness: 0.5 }));
+export const banner = () => once('banner', () => new THREE.MeshStandardMaterial({ map: TX.bannerTexture(), roughness: 0.92, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: TX.bannerTexture(), emissiveIntensity: 0.06 }));
+
+export const limestone = () => pbr('limestone', TX.plasterMaps, { color: 0xd8ccb2, normalScale: new THREE.Vector2(0.7, 0.7) });
+
+// Volumetric light shaft: additive open cone (apex at the origin, extends to y = -1 in geometry
+// space). Brightest along the axis facing the viewer, fades with length, near the apex, close to
+// the camera and with FogExp2 distance (manual, so additive light never turns into fog colour).
+const SHAFT_VS = /* glsl */`
+  varying float vH; varying vec3 vN; varying vec3 vV; varying float vDepth;
+  void main() {
+    vec4 p = vec4(position, 1.0);
+    vec3 n = normal;
+    #ifdef USE_INSTANCING
+      p = instanceMatrix * p;
+      n = mat3(instanceMatrix) * n;
+    #endif
+    vH = -position.y;
+    vec4 mv = modelViewMatrix * p;
+    vN = normalize(normalMatrix * n);
+    vV = normalize(-mv.xyz);
+    vDepth = -mv.z;
+    gl_Position = projectionMatrix * mv;
+  }`;
+const SHAFT_FS = /* glsl */`
+  uniform vec3 uColor; uniform float uIntensity; uniform float fogDensity;
+  varying float vH; varying vec3 vN; varying vec3 vV; varying float vDepth;
+  void main() {
+    float facing = abs(dot(normalize(vN), normalize(vV)));
+    float edge = pow(facing, 2.2);
+    float len = pow(clamp(1.0 - vH, 0.0, 1.0), 1.6) * smoothstep(0.0, 0.06, vH);
+    float nearFade = smoothstep(0.4, 2.6, vDepth);
+    float fog = exp(-fogDensity * fogDensity * vDepth * vDepth);
+    float a = uIntensity * edge * len * nearFade * fog;
+    gl_FragColor = vec4(uColor * a, 1.0);
+  }`;
+export const shaft = (instanced = false) => once(`shaft:${instanced}`, () => new THREE.ShaderMaterial({
+  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+    uColor: { value: new THREE.Color(1.0, 0.74, 0.46) },
+    uIntensity: { value: instanced ? 0.075 : 0.1 },
+  }]),
+  vertexShader: SHAFT_VS, fragmentShader: SHAFT_FS,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: true,
+}));
+
+// Soft glow sprites around street-lamp lenses (bloom stand-in on lower presets).
+export const halo = () => once('halo', () => new THREE.PointsMaterial({
+  map: TX.dustSprite(), size: 1.7, color: 0xffc890, sizeAttenuation: true,
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.85,
+}));
 
 // Apply a callback to every cached material (used when toggling shadows live).
 export function forEachMaterial(fn) {

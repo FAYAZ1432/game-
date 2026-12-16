@@ -52,13 +52,39 @@ export class Monster {
 
   _buildBody() {
     const N = this.N;
-    // Tergite: dorsal dome with spikes and glowing seams; underside separate.
+    // Tergite: dorsal dome with an overlapping (imbricated) posterior lip, a median keel, scattered
+    // tubercles, sensory bristles and spines; glowing seams; underside (sternite) separate.
     const plateGeo = bakeGeo((g) => {
-      mesh(g, new THREE.SphereGeometry(1, 40, 16, 0, PI * 2, 0, PI / 2), this.mats.shell, V(0, 0, 0), V(1, 0.55, 0.62));
-      spike(g, V(0, 0.48, -0.1), V(0, 0.95, -0.45), 0.09, this.mats.shell);
+      const sh = this.mats.shell;
+      mesh(g, new THREE.SphereGeometry(1, 40, 16, 0, PI * 2, 0, PI / 2), sh, V(0, 0, 0), V(1, 0.55, 0.62));
+      const onDome = (u, v) => { // u: around (0 = +x), v: 0 rim .. 1 top
+        const y = 0.55 * Math.sin(v * PI / 2), rr = Math.cos(v * PI / 2);
+        return { p: V(Math.cos(u) * rr, y, Math.sin(u) * rr * 0.62), n: V(Math.cos(u) * rr / 1, y / 0.3, Math.sin(u) * rr / 0.38).normalize() };
+      };
+      // Posterior lip: thick rolled margin overhanging the next plate.
+      const lip = [];
+      for (let k = 0; k <= 16; k++) { const u = PI * 1.04 + (k / 16) * PI * 0.92; const q = onDome(u, 0.2).p; lip.push(V(q.x * 1.02, q.y - 0.02, q.z * 1.06)); }
+      g.add(new THREE.Mesh(taperTube(lip, (t) => 0.05 + 0.025 * Math.sin(PI * t), { tubular: 32, radial: 8 }), sh));
+      // Median keel.
+      g.add(new THREE.Mesh(taperTube([V(0, 0.5, 0.5), V(0, 0.565, 0.1), V(0, 0.55, -0.3), V(0, 0.42, -0.55)], (t) => 0.035 * Math.sin(PI * t) + 0.01, { tubular: 20, radial: 6 }), sh));
+      // Tubercles (low warty bumps) + bristles.
+      const bump = new THREE.SphereGeometry(1, 10, 6);
+      let seed = 3;
+      const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      for (let k = 0; k < 14; k++) {
+        const d = onDome(rnd() * PI * 2, 0.25 + rnd() * 0.6);
+        const r = 0.035 + rnd() * 0.04;
+        mesh(g, bump, sh, d.p.clone().addScaledVector(d.n, -r * 0.35), V(r, r * 0.6, r));
+      }
+      for (let k = 0; k < 30; k++) {
+        const d = onDome(rnd() * PI * 2, 0.15 + rnd() * 0.75);
+        const tip = d.p.clone().addScaledVector(d.n, 0.13 + rnd() * 0.1).add(V(0, 0, -0.06));
+        spike(g, d.p, tip, 0.008 + rnd() * 0.006, sh);
+      }
+      spike(g, V(0, 0.48, -0.1), V(0, 0.95, -0.45), 0.09, sh);
       for (const s of [-1, 1]) {
-        spike(g, V(s * 0.85, 0.12, 0), V(s * 1.45, 0.3, -0.3), 0.08, this.mats.shell);
-        spike(g, V(s * 0.45, 0.42, 0), V(s * 0.6, 0.75, -0.25), 0.05, this.mats.shell);
+        spike(g, V(s * 0.85, 0.12, 0), V(s * 1.45, 0.3, -0.3), 0.08, sh);
+        spike(g, V(s * 0.45, 0.42, 0), V(s * 0.6, 0.75, -0.25), 0.05, sh);
       }
     });
     const seamGeo = new THREE.TorusGeometry(1, 0.025, 6, 40, PI); // glowing rim between plates
@@ -68,8 +94,13 @@ export class Monster {
     this.unders = new THREE.InstancedMesh(underGeo, this.mats.under, N);
     // Legs: femur / tibia / tarsus unit geometries along +Y (0..1), spines baked in.
     const seg = (spines) => bakeGeo((g) => {
-      mesh(g, lathe([[0, -0.02], [0.9, 0.04], [1.15, 0.35], [0.85, 0.85], [0.6, 1.0], [0, 1.02]], { alongZ: false, segments: 12, samples: 16 }), this.mats.leg);
+      // Podomere with a flared distal rim (sclerite margin) + spines + a ring of fine setae.
+      mesh(g, lathe([[0, -0.02], [0.9, 0.04], [1.15, 0.35], [0.85, 0.8], [0.95, 0.93], [0.6, 1.0], [0, 1.02]], { alongZ: false, segments: 14, samples: 20 }), this.mats.leg);
       for (let i = 0; i < spines; i++) { const y = 0.2 + i * 0.18; spike(g, V(0.8, y, 0), V(1.9, y + 0.15, 0), 0.18, this.mats.leg); }
+      for (let k = 0; k < 14; k++) {
+        const a = k * 2.4, y = 0.12 + (k / 14) * 0.75, r = 1.02 - Math.abs(y - 0.35) * 0.3;
+        spike(g, V(Math.cos(a) * r, y, Math.sin(a) * r), V(Math.cos(a) * (r + 0.9), y + 0.12, Math.sin(a) * (r + 0.9)), 0.06, this.mats.leg);
+      }
     });
     const tarsus = bakeGeo((g) => mesh(g, lathe([[0, 0], [0.8, 0.05], [0.6, 0.6], [0.15, 1.0], [0, 1.0]], { alongZ: false, segments: 10, samples: 12 }), this.mats.leg));
     const LEGS = N * 2;
@@ -140,11 +171,18 @@ export class Monster {
       head.add(base);
       this.claws.push({ base, finger, side: s });
     }
+    // Antennae: bead-like flagellomeres (annuli) on a tapering shaft, baked to one mesh each.
     this.antennae = [];
     for (const s of [-1, 1]) {
       const piv = new THREE.Group();
       piv.position.set(s * 0.15, 0.3, 0.42);
-      piv.add(new THREE.Mesh(taperTube([V(0, 0, 0), V(s * 0.4, 0.6, 0.6), V(s * 0.9, 0.9, 0.9), V(s * 1.5, 0.7, 1.1)], (t) => lerp(0.035, 0.006, t), { tubular: 40, radial: 8 }), this.mats.leg));
+      const ag = new THREE.Group();
+      const geo = taperTube([V(0, 0, 0), V(s * 0.4, 0.6, 0.6), V(s * 0.9, 0.9, 0.9), V(s * 1.5, 0.7, 1.1)], (t) => lerp(0.035, 0.006, t), { tubular: 40, radial: 8 });
+      ag.add(new THREE.Mesh(geo, this.mats.leg));
+      const c = geo.userData.curve;
+      for (let k = 1; k < 22; k++) { const t = k / 22; ball(ag, c.getPointAt(t), lerp(0.035, 0.006, t) * 1.38, this.mats.joint); }
+      ball(ag, V(0, 0, 0), 0.06, this.mats.joint); // scape socket
+      piv.add(bake(ag));
       head.add(piv);
       this.antennae.push(piv);
     }

@@ -1,5 +1,8 @@
-// First-person controller: delta-time movement with acceleration, circle-vs-AABB
-// collision, head bob, run FOV kick, footstep events, and trauma-based camera shake.
+// First-person controller: delta-time movement with acceleration, circle-vs-AABB collision,
+// biomechanical camera (gait phase drives heel-strike dip, mid-stance rise, lateral weight shift,
+// roll and nod; strafe lean; acceleration pitch; idle breathing that deepens with fatigue; curb
+// steps), smoothed mouse look, a hand-held flashlight that lags and sways with the body,
+// surface-aware stereo footsteps, breathing, run/dash FOV, and trauma-based camera shake.
 import * as THREE from 'three';
 import { PLAYER } from './config.js';
 import { clamp } from './util.js';
@@ -12,7 +15,12 @@ export class Player {
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.yaw = 0; this.pitch = 0;
-    this.bob = 0; this.stepAcc = 0;
+    this.gait = 0; this.foot = 0;               // gait phase (footfall every PI) + foot parity
+    this.gy = 0;                                // smoothed ground height under the player
+    this.yawVel = 0; this.pitchVel = 0;         // smoothed look velocities (flashlight lag)
+    this.fwdSpeed = 0; this.accFwd = 0;         // forward speed + smoothed acceleration
+    this.lean = 0; this.breathT = 0; this.idleT = 0;
+    this.groundAt = null; this.surfaceAt = null; // world hooks (set by main)
     this.trauma = 0; this.shakeT = 0; this.shakeScale = 1;
     this.enabled = false;
     this.tYaw = 0; this.tPitch = 0;          // smoothed look targets
@@ -27,11 +35,14 @@ export class Player {
     this.flash = new THREE.SpotLight(0xdfe8ff, 16, 22, 0.52, 0.7, 2);
     this.flash.position.set(0.15, -0.12, 0);
     this.flash.target.position.set(0, -0.15, -1);
+    this.flash.shadow.radius = 4;
     camera.add(this.flash, this.flash.target);
   }
 
   spawn(x, z, yaw = 0) {
     this.pos.set(x, 0, z);
+    this.gy = this.groundAt ? this.groundAt(x, z) : 0;
+    this.gait = 0; this.yawVel = 0; this.pitchVel = 0; this.accFwd = 0; this.lean = 0;
     this.vel.set(0, 0, 0);
     this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = 0;
     this.trauma = 0;
@@ -41,7 +52,7 @@ export class Player {
   }
 
   setLook(yaw, pitch) { this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = pitch; }
-  dash() { this.dashT = PLAYER.DASH_TIME; }
+  dash(k = 1) { this.dashT = PLAYER.DASH_TIME * k; }
   toggleFlash() { this.flashOn = !this.flashOn; this.flash.intensity = this.flashOn ? this.flashBase : 0; return this.flashOn; }
   // Passive respiratory perk: bigger, faster-refilling stamina bar.
   addLungs() { this.staminaMax += 1.2; this.regenMul += 0.15; this.stamina = this.staminaMax; }
@@ -95,32 +106,85 @@ export class Player {
       this.pos.z += (this.vel.z * dt) / steps;
       this._collide(colliders);
     }
-    // Footsteps + head bob from distance travelled.
+    // ---------- Gait: phase advances with distance; one footfall every PI ----------
     const sp = this.speed;
     const run = this.isRunning && sp > PLAYER.WALK + 0.2;
-    if (sp > 0.4) {
-      this.bob += dt * sp * (run ? 2.3 : 2.6);
-      this.stepAcc += sp * dt;
-      const stride = run ? 1.05 : 0.75;
-      if (this.stepAcc > stride) { this.stepAcc = 0; this.audio.step(run); }
+    const moving2 = sp > 0.35;
+    const stride = this.dashT > 0 ? 1.9 : run ? 1.55 : 1.05;
+    if (moving2) {
+      const before = Math.floor(this.gait / Math.PI);
+      this.gait += (sp * dt / stride) * Math.PI;
+      if (Math.floor(this.gait / Math.PI) !== before) {
+        this.foot ^= 1;
+        const surf = this.surfaceAt ? this.surfaceAt(this.pos.x, this.pos.z) : 'tile';
+        this.audio.step(run, surf, this.foot ? 0.22 : -0.22, sp);
+      }
+      this.idleT = 0;
     } else {
-      this.bob += (Math.round(this.bob / Math.PI) * Math.PI - this.bob) * Math.min(1, dt * 6);
+      // Settle the phase on the nearest double-support pose (feet together).
+      this.gait += (Math.round(this.gait / Math.PI) * Math.PI - this.gait) * Math.min(1, dt * 5);
+      this.idleT += dt;
     }
-    // Camera
-    const bobAmt = sp > 0.4 ? (run ? 0.07 : 0.04) : 0;
+    const amp = moving2 ? Math.min(1, sp / PLAYER.WALK) : 0;
+    const ampY = (run ? 0.062 : 0.034) * amp, ampX = (run ? 0.03 : 0.022) * amp;
+    const g = this.gait;
+    const bobY = ampY * (0.5 - 0.5 * Math.cos(2 * (g - 0.18))) - ampY * 0.5;   // dip at heel strike, rise mid-stance
+    const swayX = ampX * Math.sin(g);                                            // weight shifts onto the stance foot
+    const roll = (run ? 0.012 : 0.008) * amp * Math.sin(g);
+    const nod = (run ? 0.012 : 0.006) * amp * Math.cos(2 * (g - 0.1));
+    // Body dynamics: strafe lean + forward-acceleration pitch.
+    const fwdNow = this.vel.x * -Math.sin(this.yaw) + this.vel.z * -Math.cos(this.yaw);
+    const sideNow = this.vel.x * Math.cos(this.yaw) + this.vel.z * -Math.sin(this.yaw);
+    if (dt > 0) {
+      this.accFwd += ((fwdNow - this.fwdSpeed) / dt - this.accFwd) * Math.min(1, dt * 6);
+      this.fwdSpeed = fwdNow;
+      this.lean += (-sideNow * 0.0055 - this.lean) * Math.min(1, dt * 6);
+    }
+    const accPitch = clamp(-this.accFwd * 0.0032, -0.045, 0.045);
+    // Idle breathing (deeper and faster when exhausted).
+    const fatigue = 1 - this.staminaK;
+    const br = this.shakeT * (1.5 + fatigue * 1.4);
+    const breathY = Math.sin(br) * 0.006 * (1 + fatigue * 2.5) * (moving2 ? 0.4 : 1);
+    const breathP = Math.sin(br + 0.7) * 0.0022 * (1 + fatigue * 3);
+    if (this.isRunning || fatigue > 0.45) {
+      this.breathT -= dt;
+      if (this.breathT <= 0) { this.breathT = clamp(1.9 - fatigue * 1.2 - (run ? 0.3 : 0), 0.55, 2.2); this.audio.breath?.(clamp(fatigue * 0.8 + (run ? 0.35 : 0), 0.15, 1)); }
+    }
+    // Ground height (curbs, plaza steps) with a damped follow: stepping up dips then recovers.
+    const gTarget = this.groundAt ? this.groundAt(this.pos.x, this.pos.z) : 0;
+    this.gy += (gTarget - this.gy) * Math.min(1, dt * 11);
+    // ---------- Camera ----------
     this.shakeT += dt;
     this.trauma = Math.max(0, this.trauma - dt * 0.9);
     const sh = this.trauma * this.trauma * this.shakeScale;
+    const k6 = this.shakeScale > 0 ? 1 : 0.35; // "reduce motion" keeps a little natural motion
     const cam = this.camera;
+    const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw); // camera right (world) for lateral sway
     cam.position.set(
-      this.pos.x + Math.cos(this.bob * 0.5) * bobAmt * 0.5 + Math.sin(this.shakeT * 37) * sh * 0.08,
-      PLAYER.EYE + Math.abs(Math.sin(this.bob)) * bobAmt + Math.sin(this.shakeT * 43) * sh * 0.08,
-      this.pos.z,
+      this.pos.x + rx * swayX * k6 + Math.sin(this.shakeT * 37) * sh * 0.08,
+      this.gy + PLAYER.EYE + (bobY + breathY) * k6 + Math.sin(this.shakeT * 43) * sh * 0.08,
+      this.pos.z + rz * swayX * k6,
     );
-    cam.rotation.set(this.pitch + Math.sin(this.shakeT * 29) * sh * 0.03, this.yaw + Math.sin(this.shakeT * 31) * sh * 0.03, Math.sin(this.shakeT * 23) * sh * 0.04, 'YXZ');
-    const fov = run ? PLAYER.FOV_RUN : PLAYER.FOV;
+    cam.rotation.set(
+      this.pitch + (nod + accPitch + breathP) * k6 + Math.sin(this.shakeT * 29) * sh * 0.03,
+      this.yaw + Math.sin(this.shakeT * 31) * sh * 0.03,
+      (roll + this.lean) * k6 + Math.sin(this.shakeT * 23) * sh * 0.04,
+      'YXZ',
+    );
+    const fov = this.dashT > 0 ? PLAYER.FOV_RUN + 7 : run ? PLAYER.FOV_RUN : PLAYER.FOV;
     cam.fov += (fov - cam.fov) * Math.min(1, dt * 5);
     cam.updateProjectionMatrix();
+    // ---------- Flashlight: hand lags behind fast turns and swings with the stride ----------
+    if (dt > 0) {
+      const yv = (this.yaw - (this._lastYaw ?? this.yaw)) / dt, pv = (this.pitch - (this._lastPitch ?? this.pitch)) / dt;
+      this.yawVel += (yv - this.yawVel) * Math.min(1, dt * 10);
+      this.pitchVel += (pv - this.pitchVel) * Math.min(1, dt * 10);
+    }
+    this._lastYaw = this.yaw; this._lastPitch = this.pitch;
+    const lagX = clamp(this.yawVel * 0.05, -0.28, 0.28), lagY = clamp(-this.pitchVel * 0.05, -0.2, 0.2);
+    const handX = Math.sin(g) * 0.025 * amp, handY = Math.abs(Math.cos(g)) * 0.02 * amp;
+    this.flash.position.set(0.15 + handX * 0.4, -0.12 - handY * 0.4, 0);
+    this.flash.target.position.set(lagX + handX, -0.15 + lagY - handY + breathP * 2, -1);
   }
 
   _collide(colliders) {

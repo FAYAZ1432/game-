@@ -1,9 +1,11 @@
-// Game orchestrator: boot, state machine (title -> play -> dead/win), opening chase to the
-// entrance, room flow, alarm + monster chase, door sealing, final collapse, layered dissection,
-// abilities (powers 1-4 + automatic shell + passive lungs), flashlight / X-ray, tension, settings, loop.
+// Game orchestrator: boot, state machine (title -> play -> dead/win), opening chase through the night
+// street to the entrance, room flow, alarm + monster chase, door sealing, final collapse, layered
+// dissection, PERMANENT abilities (powers 1-4 and the automatic shell recharge after use and level up
+// with extra sources; passive lungs stack), flashlight / X-ray, tension, atmosphere, settings, loop.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 import { Gallery } from './gallery.js';
+import { Atmos } from './atmos.js';
 import { Monster } from './monster.js';
 import { Player } from './player.js';
 import { Input } from './input.js';
@@ -31,14 +33,18 @@ const fx = new FX(engine.scene);
 const gallery = new Gallery(engine);
 const monster = new Monster(engine.scene);
 const player = new Player(engine.camera, input, audio);
+player.groundAt = (x, z) => gallery.groundAt(x, z);
+player.surfaceAt = (x, z) => gallery.surfaceAt(x, z);
+const atmos = new Atmos(engine, gallery, player);
 engine.onQuality = (q) => {
   gallery.applyQuality(q);
-  // High preset: the hand-held flashlight casts real shadows (pedestals/specimens throw silhouettes).
+  atmos.applyQuality(q);
+  // Medium/high: the hand-held flashlight casts real soft shadows (pedestals/specimens throw silhouettes).
   const fl = player.flash;
-  fl.castShadow = !!(q.shadows && q.bloom);
-  fl.shadow.mapSize.set(1024, 1024);
+  fl.castShadow = !!q.shadows;
+  fl.shadow.mapSize.set(q.bloom ? 1024 : 512, q.bloom ? 1024 : 512);
   fl.shadow.camera.near = 0.2; fl.shadow.camera.far = 22;
-  fl.shadow.bias = -0.0005; fl.shadow.normalBias = 0.02;
+  fl.shadow.bias = -0.0005; fl.shadow.normalBias = 0.02; fl.shadow.radius = 4;
   if (fl.shadow.map) { fl.shadow.map.dispose(); fl.shadow.map = null; }
 };
 engine.setQuality(settings.quality);
@@ -51,15 +57,21 @@ $('fps').classList.toggle('hidden', !settings.fps);
 
 const POWER_KEYS = { Digit1: 'dash', Digit2: 'web', Digit3: 'sting', Digit4: 'cloud' };
 const newStats = () => ({ answered: 0, firstTry: 0, deaths: 0, start: performance.now(), dissected: 0, powersUsed: 0 });
+const ACTIVE = ['dash', 'web', 'sting', 'cloud', 'shell'];
+const noPowers = () => ({ dash: 0, web: 0, sting: 0, cloud: 0, shell: 0, lung: 0 });
+const noCooldowns = () => ({ dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 });
+// Level scaling for permanent abilities.
+const cdMax = (type) => POWERS.CD[type] * Math.max(POWERS.CD_MIN, Math.pow(POWERS.CD_LEVEL, Math.max(0, (S.powers[type] || 1) - 1)));
+const power = (type) => 1 + POWERS.EFFECT_LEVEL * Math.max(0, (S.powers[type] || 1) - 1);
 const S = {
   phase: 'boot',      // boot | title | play | dead | win
   room: 0,            // -1 = opening approach outside the entrance
   chase: null,        // { t, spawned, final, opening, skitterT, beatT, growlT, quakeT }
   escape: null,       // final collapse timer
   stats: newStats(),
-  powers: { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 },
+  powers: noPowers(), // permanent ability levels (0 = not owned); never lost on death
+  cd: noCooldowns(),  // remaining recharge time (s) per active ability
   abilities: [],      // [{ type, name, why, from, id }]
-  roomSnap: null,     // powers snapshot at room start (restored on death)
   invulnT: 0,         // grace time after the shell blocks a catch
   xray: false,
   paused: false,
@@ -90,15 +102,19 @@ function lockPointer() { if (S.phase === 'play') input.lock(); }
 // ---------- Game flow ----------
 async function boot() {
   try { await Promise.race([document.fonts.load('900 40px Cairo'), new Promise((r) => setTimeout(r, 2500))]); } catch (e) { /* fallback font */ }
-  gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
+  gallery.ensure(-1); gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
   player.spawn(0, -2.5, 0);
+  // Compile everything (including the hidden sky dome / shafts) now, so the first street frame never hitches.
+  const hidden = [atmos.sky, ...atmos.shafts].filter((o) => !o.visible);
+  hidden.forEach((o) => { o.visible = true; });
   try { await engine.renderer.compileAsync(engine.scene, engine.camera); } catch (e) { /* optional */ }
+  hidden.forEach((o) => { o.visible = false; });
   S.phase = 'title';
   $('loading-note').textContent = 'جاهز. ارفع صوت السماعات قليلاً 🎧';
 }
 
 function resetWorld() {
-  gallery.disposeAll();
+  gallery.disposeAll({ keepFront: true }); // the approach street is static: reuse it between runs
   fx.clear();
   monster.hide();
   audio.alarmStop();
@@ -109,7 +125,8 @@ function resetWorld() {
   ui.togglePhone(false);
   S.chase = null; S.escape = null; S.invulnT = 0;
   S.stats = newStats();
-  S.powers = { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 };
+  S.powers = noPowers();
+  S.cd = noCooldowns();
   S.abilities = [];
   player.staminaMax = PLAYER.STAMINA; player.regenMul = 1;
   if (!player.flashOn) player.toggleFlash();
@@ -118,20 +135,33 @@ function resetWorld() {
   ui.chips(player.flashOn, S.xray);
 }
 
-// Opening: night field in front of the gallery, a giant arthropod bursts out behind the player.
+// Night street <-> gallery interior: lighting rig, IBL, fog/exposure glide, sky, reverb + ambience.
+function goOutdoor(town, instant = false) {
+  gallery.setOutdoor(town);
+  engine.setOutdoor(true, instant);
+  atmos.setOutdoor(true);
+  audio.setSpace('street');
+}
+function goIndoor(room) {
+  gallery.setIndoor(room);
+  engine.setOutdoor(false);
+  atmos.setOutdoor(false);
+  audio.setSpace('hall');
+}
+
+// Opening: night street in front of the gallery, a giant arthropod bursts out of the road behind the player.
 function startApproach() {
   monster.hide();
   fx.clear();
   S.room = -1; S.chase = null; S.escape = null;
   gallery.ensure(-1); gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
+  gallery.front.clearCraters();
   const r0 = gallery.room(0);
   if (r0.sealed) { gallery.disposeRoom(0); gallery.ensure(0); gallery.focus(0); }
   gallery.alarm.intensity = 0;
-  gallery.setMoon(1.1, true);
-  engine.scene.fog.density = 0.028;
+  goOutdoor(gallery.front, true);
   player.spawn(0, APPROACH.START_Z, 0);
   S.chase = { t: 0, spawned: false, final: false, opening: true, skitterT: 0, beatT: 0, growlT: 2, quakeT: 0 };
-  S.roomSnap = { ...S.powers };
   audio.setTension(0.6);
   ui.setRoom(-1);
   objectives();
@@ -167,9 +197,7 @@ function enterGallery() {
   if (monster.state !== 'hidden') { monster.pin(); audio.roar(0.6); }
   S.chase = null;
   S.room = 0;
-  S.roomSnap = { ...S.powers };
-  gallery.setMoon(0, true);
-  engine.scene.fog.density = 0.045;
+  goIndoor(0);
   ui.setRoom(0);
   objectives();
   ui.toast('نجوت! أُغلقت البوابة خلفك. انقر على المعروضات لتشريحها واكتساب قدراتها', 4200);
@@ -190,11 +218,17 @@ function dissectSteps(ex) {
   const owned = S.abilities.some((a) => a.id === def.id);
   const points = `<ul>${def.points.map((p) => `<li>${p}</li>`).join('')}</ul>`;
   const info = ab && POWERS_INFO[ab.type];
+  const lv = ab ? S.powers[ab.type] || 0 : 0;
+  const upgrade = !owned && lv > 0;
+  const perm = ab && ab.type === 'lung' ? 'تعمل تلقائياً طوال اللعبة وتتراكم مع كل مصدر جديد.'
+    : ab && ab.type === 'shell' ? `تبقى معك حتى النهاية: تصدّ الإمساكة تلقائياً ثم تُعاد شحنها خلال ${toAr(POWERS.CD.shell)} ث.`
+    : ab ? `تبقى معك في كل الغرف والمواجهة الأخيرة: استخدمها متى شئت، وتُعاد شحنها خلال ${toAr(POWERS.CD[ab.type])} ث.` : '';
   const abilityHtml = ab ? `<div class="ability-card"><span class="ai">${info.icon}</span>
-      <h3>${owned ? 'قدرة مكتسبة سابقاً' : 'قدرة جديدة!'} ${ab.name}</h3>
+      <h3>${owned ? 'قدرة دائمة مكتسبة' : upgrade ? 'ترقية قدرة دائمة!' : 'قدرة دائمة جديدة!'} ${ab.name}</h3>
       <p><b>الأصل الحيوي:</b> ${ab.why}</p>
       <p><b>${info.name}</b> (${/^\d$/.test(info.key) ? `المفتاح ${info.key}` : info.key}): ${info.desc}</p>
-      ${owned ? '<p class="owned">سُجّلت هذه القدرة في جوالك من قبل.</p>' : '<p class="owned">ستُسجَّل في جوالك (F).</p>'}</div>` : '';
+      <p class="perm">♾️ ${perm}</p>
+      ${owned ? '<p class="owned">مفعّلة دائماً في جوالك (F) وعلى الشاشة.</p>' : upgrade ? `<p class="owned">ترتفع إلى المستوى ${toAr(lv + 1)}: شحن أسرع وتأثير أقوى.</p>` : '<p class="owned">ستُفعَّل دائماً في جوالك (F) وعلى الشاشة.</p>'}</div>` : '';
   if (!ex.dissectable) return [{ title: 'المعلومات', icon: '📋', html: points + abilityHtml }];
   const legend = LEGEND[group] ? `<div class="legend">${LEGEND[group].map(([c, n]) => `<span><i style="background:${c}"></i>${n}</span>`).join('')}</div>` : '';
   const organs = `${legend}<ul>${ORGAN_TEXT[group].map((t) => `<li>${t}</li>`).join('')}</ul>`;
@@ -215,12 +249,14 @@ function grantAbility(def) {
   const ab = ABILITY_BY_EXHIBIT[def.id];
   if (!ab || S.abilities.some((a) => a.id === def.id)) return;
   S.abilities.push({ ...ab, id: def.id, from: def.name });
+  S.powers[ab.type] = (S.powers[ab.type] || 0) + 1;
   if (ab.type === 'lung') player.addLungs();
-  else S.powers[ab.type] = (S.powers[ab.type] || 0) + 1;
+  if (ACTIVE.includes(ab.type)) S.cd[ab.type] = 0; // a fresh (or upgraded) ability is ready at once
   ui.renderPowers(S.powers, S.abilities);
   ui.pulsePower(ab.type);
   audio.power();
-  ui.toast(`${POWERS_INFO[ab.type].icon} اكتسبت «${ab.name}»: ${POWERS_INFO[ab.type].desc}`, 3400);
+  const lv = S.powers[ab.type];
+  ui.toast(`${POWERS_INFO[ab.type].icon} ${lv > 1 ? `ارتقت «${POWERS_INFO[ab.type].name}» إلى المستوى ${toAr(lv)}` : `قدرة دائمة: «${ab.name}»`}: ${POWERS_INFO[ab.type].desc}`, 3400);
 }
 
 function setXray(on, silent = false) {
@@ -247,27 +283,40 @@ function updateLookAt(dt) {
 
 function monsterActive() { return monster.state === 'chase' || monster.state === 'emerge'; }
 
+// Permanent abilities: never consumed. Each use starts a recharge (shorter at higher levels).
 function usePower(type) {
   if (S.phase !== 'play' || ui.modal) return;
   const info = POWERS_INFO[type];
-  if (!S.powers[type]) { audio.locked(); ui.toast(`لا تملك «${info.name}». شرّح عينات تمنحك هذه القدرة.`, 2200); return; }
+  if (!S.powers[type]) { audio.locked(); ui.toast(`لا تملك «${info.name}». شرّح عينات تمنحك هذه القدرة الدائمة.`, 2200); return; }
+  if (S.cd[type] > 0) { audio.locked(); ui.toast(`${info.icon} «${info.name}» تُشحن… ${toAr(Math.ceil(S.cd[type]))} ث`, 1200); return; }
   const near = monsterActive() && monster.headPos.distanceTo(player.pos) < 18;
   if (type !== 'dash' && !near) { audio.locked(); ui.toast('لا يوجد وحش قريب لاستخدام هذه القدرة عليه', 1800); return; }
-  S.powers[type]--;
+  const k = power(type);
+  S.cd[type] = cdMax(type);
   S.stats.powersUsed++;
-  if (type === 'dash') { player.dash(); audio.dash(); ui.flash(0.08); }
+  if (type === 'dash') { player.dash(k); audio.dash(); ui.flash(0.08); }
   else if (type === 'web') {
-    monster.slow(POWERS.WEB_TIME, POWERS.WEB_SLOW); audio.web();
+    monster.slow(POWERS.WEB_TIME * k, POWERS.WEB_SLOW / k); audio.web();
     fx.puff(monster.headPos.x, 0.8, monster.headPos.z, 50, 1.6);
   } else if (type === 'sting') {
-    monster.stun(POWERS.STING_TIME); audio.sting(); audio.roar(0.5); ui.flash(0.15);
+    monster.stun(POWERS.STING_TIME * k); audio.sting(); audio.roar(0.5); ui.flash(0.15);
   } else if (type === 'cloud') {
-    monster.confuse(POWERS.CLOUD_TIME); audio.cloud();
+    monster.confuse(POWERS.CLOUD_TIME * k); audio.cloud();
     fx.puff(player.pos.x, 1.2, player.pos.z, 90, 2.5);
   }
-  ui.renderPowers(S.powers, S.abilities);
+  ui.updateCooldowns(S.powers, S.cd, cdMax, true);
   ui.pulsePower(type);
   ui.toast(`${info.icon} ${info.name}!`, 1200);
+}
+
+// Recharge timers tick every frame; a short chime when an ability is ready again.
+function tickCooldowns(dt) {
+  for (const type of ACTIVE) {
+    if (S.cd[type] <= 0) continue;
+    S.cd[type] = Math.max(0, S.cd[type] - dt);
+    if (S.cd[type] === 0) { ui.pulsePower(type); audio.ready(); }
+  }
+  ui.updateCooldowns(S.powers, S.cd, cdMax);
 }
 
 function interact() {
@@ -328,7 +377,7 @@ function solveRoom(r) {
   ui.toast(r.last ? 'الإنذار! المعرض ينهار… اركض نحو المخرج!' : 'انطلق جرس الإنذار! شيء ضخم يستيقظ…', 3200);
   S.chase = { t: 0, spawned: false, final: r.last, opening: false, skitterT: 0, beatT: 0, growlT: 3, quakeT: 0 };
   objectives();
-  if (r.last) setTimeout(() => { if (S.chase?.final) ui.toast('المطاردة الأخيرة! استخدم قدراتك 1-4 لصد الوحش وإبطائه', 3600); }, 3400);
+  if (r.last) setTimeout(() => { if (S.chase?.final) ui.toast('المطاردة الأخيرة! قدراتك الدائمة 1-4 تُشحن ذاتياً: استخدمها مراراً لصد الوحش', 3600); }, 3400);
 }
 
 function spawnOpeningMonster() {
@@ -336,6 +385,7 @@ function spawnOpeningMonster() {
   const pos = new THREE.Vector3((Math.random() - 0.5) * 6, 0, z);
   monster.spawn(pos, new THREE.Vector3(0, 0, -1));
   monster.opening = true;
+  gallery.front?.addCrater(pos.x, pos.z);
   fx.puff(pos.x, 1, pos.z, 70, 2.5);
   fx.rockfall(pos.x, pos.z, 3, 3, 24, { y: 0.5, burst: 4, dir: new THREE.Vector3(0, 0, -1) });
   audio.burst();
@@ -403,19 +453,19 @@ function enterNext() {
   ui.setRoom(S.room);
   objectives();
   ui.toast(`نجوت! انهار الممر خلفك. ${next.def.title}`, 3200);
+  atmos.setOutdoor(false);
   setTimeout(() => {
     monster.hide();
     gallery.disposeRoom(prevIdx);
     const nr = gallery.ensure(S.room + 1);
     if (S.xray && nr && nr.setXray) nr.setXray(true);
   }, 900);
-  S.roomSnap = { ...S.powers };
 }
 
 function finalCollapse() {
   const ext = gallery.exterior;
   gallery.current = ROOM.COUNT;
-  gallery.setMoon(0, false);
+  goOutdoor(ext);
   ext.startCollapse();
   monster.pin();
   audio.alarmStop();
@@ -453,7 +503,7 @@ function die() {
   input.unlock();
   $('dead-msg').textContent = S.room < 0
     ? 'أمسك بك قبل أن تبلغ البوابة! ستبدأ المطاردة من جديد.'
-    : 'ستعود إلى بداية الغرفة الحالية، وتُخلط أسئلتها من جديد، وتستعيد قدراتك كما كانت عند دخولها.';
+    : 'ستعود إلى بداية الغرفة الحالية وتُخلط أسئلتها من جديد. قدراتك دائمة: تبقى كلها معك مشحونة بالكامل.';
   ui.show('screen-dead');
   ui.modal = 'dead';
 }
@@ -464,7 +514,7 @@ function retryRoom() {
   monster.hide();
   fx.clear();
   S.invulnT = 0;
-  if (S.roomSnap) S.powers = { ...S.roomSnap };
+  S.cd = noCooldowns(); // permanent abilities are kept and come back fully charged
   ui.renderPowers(S.powers, S.abilities);
   if (S.room < 0) {
     startApproach();
@@ -530,18 +580,19 @@ function updateChase(dt) {
   const dist = monster.update(dt, player.pos, gallery.colliders());
   S.invulnT = Math.max(0, S.invulnT - dt);
   if (monster.state === 'chase' && !monster.disabled && dist < MONSTER.CATCH && S.invulnT <= 0) {
-    if (S.powers.shell > 0) {
-      // Chitin shield: absorbs the catch, stuns the monster, short grace period to break away.
-      S.powers.shell--;
+    if (S.powers.shell > 0 && S.cd.shell <= 0) {
+      // Permanent chitin shield: absorbs the catch, stuns the monster, then recharges.
+      const k = power('shell');
+      S.cd.shell = cdMax('shell');
       S.stats.powersUsed++;
-      S.invulnT = POWERS.SHELL_STUN + 0.6;
-      monster.stun(POWERS.SHELL_STUN);
+      S.invulnT = POWERS.SHELL_STUN * k + 0.6;
+      monster.stun(POWERS.SHELL_STUN * k);
       audio.shield();
       ui.flash(0.45);
       player.addTrauma(0.6);
-      ui.renderPowers(S.powers, S.abilities);
+      ui.updateCooldowns(S.powers, S.cd, cdMax, true);
       ui.pulsePower('shell');
-      ui.toast('🛡️ صدّ الدرع الكايتيني الإمساكة! اهرب الآن!', 2200);
+      ui.toast(`🛡️ صدّ الدرع الكايتيني الإمساكة! اهرب الآن! (يُعاد شحنه خلال ${toAr(Math.ceil(S.cd.shell))} ث)`, 2200);
     } else { die(); return; }
   }
   // Tension: overlay + proximity drone scale with distance.
@@ -570,6 +621,7 @@ function updatePlay(dt, t) {
   player.update(dt, gallery.colliders());
   ui.stamina(player.staminaK, player.exhausted, player.dashT > 0);
   updateHover();
+  tickCooldowns(dt);
   if (S.room < 0) { if (player.pos.z < -1.5) enterGallery(); }
   else if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
   updateChase(dt);
@@ -582,8 +634,6 @@ function updatePlay(dt, t) {
       player.yaw += d * Math.min(1, dt * 2.5);
       player.pitch += (0.18 - player.pitch) * Math.min(1, dt * 2.5);
     }
-    gallery.setMoon(Math.min(1.2, S.escape.t * 0.5), false);
-    engine.scene.fog.density = Math.max(0.018, engine.scene.fog.density - dt * 0.01);
     if (S.escape.t > 5.5) { S.escape = null; win(); }
   }
 }
@@ -607,14 +657,17 @@ engine.renderer.setAnimationLoop(() => {
   if (S.phase === 'title' || S.phase === 'boot') updateTitle(t);
   if (simulate) updatePlay(dt, t);
   else if (S.look && ui.modal === 'info') updateLookAt(dt);
-  gallery.update(simulate || S.phase === 'title' ? dt : 0, t);
+  gallery.update(simulate || S.phase === 'title' ? dt : 0, t, player.pos);
   fx.update(simulate || S.phase === 'win' ? dt : 0);
+  engine.update(dt, t);
+  atmos.update(dt, t);
   engine.render();
   // FPS monitor + low-FPS suggestion.
   fpsAcc += timer.getDelta() || dt; fpsFrames++;
   if (fpsAcc >= 1) {
     const fps = fpsFrames / fpsAcc;
-    if (settings.fps) ui.fps(fps);
+    if (settings.fps) ui.fps(fps, engine.dpr);
+    if (simulate) engine.adapt(fps);
     if (simulate && fps < 30 && settings.quality !== 'low') lowFps++; else lowFps = 0;
     if (lowFps >= 4 && !suggested) { suggested = true; ui.toast('الفريمات منخفضة: خفّض الجودة من ⚙️ الإعدادات', 4500); }
     fpsAcc = 0; fpsFrames = 0;

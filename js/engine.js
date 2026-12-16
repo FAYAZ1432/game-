@@ -1,57 +1,97 @@
-// Renderer, scene, IBL environment, optional bloom, live quality switching, resize.
+// Renderer, scene, image-based lighting (indoor studio PMREM + procedural night PMREM), ACES filmic
+// tone mapping, soft PCF shadows, optional bloom + film grain, smooth indoor/outdoor atmosphere
+// transitions, live quality switching and an adaptive pixel ratio (capped at min(devicePixelRatio, 2)).
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { QUALITY, PLAYER } from './config.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { QUALITY, PLAYER, ATMOS } from './config.js';
+import { buildNightEnv } from './atmos.js';
 import * as M from './materials.js';
+
+// Subtle animated film grain + lens vignette, applied after tone mapping (display space).
+const GrainShader = {
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uAmount: { value: 0.03 }, uVignette: { value: 0.28 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uAmount, uVignette; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main(){
+      vec4 c = texture2D(tDiffuse, vUv);
+      float n = h(vUv * vec2(1931.0, 1171.0) + fract(uTime * 7.31)) - 0.5;
+      float lum = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+      c.rgb += n * uAmount * (1.0 - lum * 0.7);
+      vec2 q = vUv - 0.5;
+      c.rgb *= 1.0 - dot(q, q) * uVignette * 2.0;
+      gl_FragColor = c;
+    }`,
+};
 
 export class Engine {
   constructor(canvas) {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = ATMOS.EXPOSURE_IN;
     this.renderer.shadowMap.enabled = true;
-    // r182+: PCFShadowMap is the soft filter (PCFSoftShadowMap is deprecated and falls back to it).
+    // r187 removed PCFSoftShadowMap (it now warns and falls back). PCFShadowMap *is* the soft filter:
+    // a Vogel-disk PCF whose blur follows each light's shadow.radius (set per light).
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x020304);
-    this.scene.fog = new THREE.FogExp2(0x030506, 0.045);
+    this.scene.fog = new THREE.FogExp2(ATMOS.FOG_IN, ATMOS.DENSITY_IN);
 
-    // Image-based lighting from a procedural studio room (pre-filtered by PMREM).
+    // Image-based lighting: neutral studio room for the gallery, procedural night city outdoors.
+    // Both are 256 px PMREM cube-UV textures => swapping them is a uniform change, not a recompile.
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const room = new RoomEnvironment();
-    this.scene.environment = pmrem.fromScene(room, 0.04).texture;
+    this.envIndoor = pmrem.fromScene(room, 0.04).texture;
     room.dispose();
     pmrem.dispose();
+    this.envNight = buildNightEnv(this.renderer);
+    this.scene.environment = this.envIndoor;
 
     this.camera = new THREE.PerspectiveCamera(PLAYER.FOV, window.innerWidth / window.innerHeight, 0.05, 160);
     this.scene.add(this.camera);
 
+    // Atmosphere transition targets.
+    this.outdoor = false;
+    this.fogTarget = new THREE.Color(ATMOS.FOG_IN);
+    this.densityTarget = ATMOS.DENSITY_IN;
+    this.exposureTarget = ATMOS.EXPOSURE_IN;
+    this.envTarget = 0.25;
+
     this.composer = null;
     this.quality = null;
+    this.dpr = 1;
+    this._low = 0; this._high = 0;
     window.addEventListener('resize', () => this.resize());
   }
+
+  get dprCap() { return Math.min(window.devicePixelRatio || 1, 2, this.quality?.pixelRatio ?? 2); }
 
   setQuality(name) {
     const q = QUALITY[name] || QUALITY.medium;
     const shadowChange = !this.quality || this.quality.shadows !== q.shadows;
     this.qualityName = name;
     this.quality = q;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatio));
+    this.dpr = this.dprCap;
+    this.renderer.setPixelRatio(this.dpr);
     this.renderer.shadowMap.enabled = q.shadows;
-    this.scene.environmentIntensity = q.envIntensity;
+    this.envTarget = this.outdoor ? q.envOut : q.envIntensity;
+    this.scene.environmentIntensity = this.envTarget;
     if (shadowChange) {
       M.forEachMaterial((m) => { m.needsUpdate = true; });
       this.scene.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => { m.needsUpdate = true; }); });
     }
     if (q.bloom && !this.composer) this._buildComposer();
+    if (this.grain) this.grain.enabled = !!q.grain;
     this.resize();
     this.onQuality?.(q);
   }
@@ -64,7 +104,51 @@ export class Engine {
     this.bloom = new UnrealBloomPass(size, 0.55, 0.45, 0.82);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    this.grain = new ShaderPass(GrainShader);
+    this.grain.enabled = !!this.quality?.grain;
+    this.composer.addPass(this.grain);
   }
+
+  // Indoor (gallery) <-> outdoor (night street) atmosphere. Fog, exposure and env intensity glide.
+  setOutdoor(on, instant = false) {
+    this.outdoor = on;
+    this.scene.environment = on ? this.envNight : this.envIndoor;
+    this.fogTarget.setHex(on ? ATMOS.FOG_OUT : ATMOS.FOG_IN);
+    this.densityTarget = on ? ATMOS.DENSITY_OUT : ATMOS.DENSITY_IN;
+    this.exposureTarget = on ? ATMOS.EXPOSURE_OUT : ATMOS.EXPOSURE_IN;
+    this.envTarget = on ? this.quality.envOut : this.quality.envIntensity;
+    if (instant) {
+      this.scene.fog.color.copy(this.fogTarget);
+      this.scene.fog.density = this.densityTarget;
+      this.renderer.toneMappingExposure = this.exposureTarget;
+      this.scene.environmentIntensity = this.envTarget;
+    }
+  }
+
+  update(dt, t) {
+    const k = 1 - Math.exp(-dt * 1.6);
+    const f = this.scene.fog;
+    f.color.lerp(this.fogTarget, k);
+    f.density += (this.densityTarget - f.density) * k;
+    this.renderer.toneMappingExposure += (this.exposureTarget - this.renderer.toneMappingExposure) * k;
+    this.scene.environmentIntensity += (this.envTarget - this.scene.environmentIntensity) * k;
+    if (this.grain) this.grain.uniforms.uTime.value = t;
+  }
+
+  // Called once per second with the measured frame rate: trades resolution for smoothness and
+  // climbs back when there is headroom (hysteresis avoids oscillating).
+  adapt(fps) {
+    const cap = this.dprCap;
+    if (fps < 42 && this.dpr > 1) {
+      this._high = 0;
+      if (++this._low >= 2) { this._low = 0; this.dpr = Math.max(1, +(this.dpr - 0.25).toFixed(2)); this._applyDpr(); }
+    } else if (fps > 57 && this.dpr < cap) {
+      this._low = 0;
+      if (++this._high >= 6) { this._high = 0; this.dpr = Math.min(cap, +(this.dpr + 0.25).toFixed(2)); this._applyDpr(); }
+    } else { this._low = 0; this._high = 0; }
+  }
+
+  _applyDpr() { this.renderer.setPixelRatio(this.dpr); this.resize(); }
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;

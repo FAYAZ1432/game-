@@ -15,7 +15,8 @@ export const UNIT = {
   cone: new THREE.ConeGeometry(1, 1, 10).translate(0, 0.5, 0),
   box: new THREE.BoxGeometry(1, 1, 1),
   cyl: new THREE.CylinderGeometry(1, 1, 1, 24),
-  eye: new THREE.IcosahedronGeometry(1, 3),
+  eye: new THREE.SphereGeometry(1, 40, 28),       // UV-mapped: hexagonal facet normal map tiles over it
+  ring: new THREE.TorusGeometry(1, 0.24, 6, 18),  // arthrodial (joint) membrane collar
 };
 
 // Tube along a Catmull-Rom curve with radius(t) taper.
@@ -49,14 +50,17 @@ export function lathe(profile, { segments = 32, samples = 40, alongZ = true, phi
   return g;
 }
 
-// Segmented body: radius rf(t) along length with grooves between nSeg segments.
-export function segmented(length, rf, nSeg, { groove = 0.14, samplesPer = 8, segments = 32, flatten = 1 } = {}) {
+// Segmented body: radius rf(t) along length with imbricated (telescoping) segments: each tergite
+// swells toward its posterior margin and overlaps the next one, separated by a fine intersegmental groove.
+export function segmented(length, rf, nSeg, { groove = 0.14, samplesPer = 14, segments = 36, flatten = 1 } = {}) {
   const N = nSeg * samplesPer, pts = [];
   for (let i = 0; i <= N; i++) {
     const t = i / N;
     const local = (t * nSeg) % 1;
-    const dip = Math.pow(Math.abs(Math.cos(local * Math.PI)), 24);
-    pts.push(new THREE.Vector2(Math.max(0, rf(t) * (1 - groove * dip)), t * length));
+    const lip = Math.pow(local, 2.4);                                // posterior margin bulge
+    const dip = Math.pow(Math.abs(Math.cos(local * Math.PI)), 30);   // intersegmental membrane
+    const k = 1 - groove * 0.55 * (1 - lip) - groove * 0.45 * dip;
+    pts.push(new THREE.Vector2(Math.max(0, rf(t) * k), t * length));
   }
   const g = new THREE.LatheGeometry(pts, segments);
   g.rotateX(Math.PI / 2);
@@ -117,16 +121,28 @@ export function spike(group, a, b, r, mat) {
   return m;
 }
 
-// Jointed limb: tapered segments between joint points, with joint knobs and optional spines.
-export function limb(group, joints, r0, r1, mat, jointMat, { radial = 8, tubular = 6, spines = 0, spineMat, knob = 1.18 } = {}) {
+// Jointed limb: tapered segments (podomeres) with flared distal rims, joint knobs, pale
+// arthrodial membrane collars at each articulation, and optional spines.
+const _ax = V(0, 0, 1);
+function collar(group, p, dir, r, mat) {
+  const m = new THREE.Mesh(UNIT.ring, mat);
+  m.position.copy(p);
+  m.quaternion.setFromUnitVectors(_ax, dir);
+  m.scale.setScalar(r);
+  group.add(m);
+}
+export function limb(group, joints, r0, r1, mat, jointMat, { radial = 10, tubular = 8, spines = 0, spineMat, knob = 1.18, membrane = true } = {}) {
   const n = joints.length - 1;
+  const memM = membrane ? membraneMat() : null;
   for (let i = 0; i < n; i++) {
     const a = joints[i], b = joints[i + 1];
     const ra = lerp(r0, r1, i / n), rb = lerp(r0, r1, (i + 1) / n);
     const mid = a.clone().lerp(b, 0.5);
-    const geo = taperTube([a, mid, b], (t) => lerp(ra, rb, t) * (1 + 0.22 * Math.sin(Math.PI * t)), { tubular, radial });
+    // Podomere: slight mid swell + flared rim just before the next joint (sclerite margin).
+    const geo = taperTube([a, mid, b], (t) => lerp(ra, rb, t) * (1 + 0.2 * Math.sin(Math.PI * t) + 0.16 * Math.pow(t, 10)), { tubular, radial });
     group.add(new THREE.Mesh(geo, mat));
     ball(group, b, rb * knob, jointMat || mat);
+    if (memM && i < n - 1) collar(group, b, _v.copy(joints[i + 2]).sub(a).normalize().clone(), rb * knob * 1.02, memM);
     for (let s = 0; s < spines; s++) {
       const t = (s + 1) / (spines + 1);
       const p = a.clone().lerp(b, t);
@@ -135,6 +151,13 @@ export function limb(group, joints, r0, r1, mat, jointMat, { radial = 8, tubular
     }
   }
   ball(group, joints[0], r0 * knob, jointMat || mat);
+}
+
+// Pale, soft intersegmental membrane (shared).
+let _mem = null;
+function membraneMat() {
+  if (!_mem) _mem = new THREE.MeshPhysicalMaterial({ color: 0xb8a588, roughness: 0.62, clearcoat: 0.3, clearcoatRoughness: 0.4, sheen: 0.5, sheenColor: new THREE.Color(0xe8d8c0) });
+  return _mem;
 }
 
 // ---------- Baker ----------
@@ -159,7 +182,7 @@ function flipWinding(g) {
 }
 
 // Merge every mesh under `group` into one mesh per material. Returns a new Group.
-export function bake(group, { shadows = true } = {}) {
+export function bake(group, { shadows = true, keepSources = false } = {}) {
   group.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const buckets = new Map();
@@ -190,9 +213,12 @@ export function bake(group, { shadows = true } = {}) {
     if (transparent) m.renderOrder = 2;
     out.add(m);
   }
-  // Dispose the per-part temp geometries that are not shared unit primitives.
-  const shared = new Set(Object.values(UNIT));
-  group.traverse((o) => { if (o.isMesh && !shared.has(o.geometry)) o.geometry.dispose(); });
+  // Dispose the per-part temp geometries that are not shared unit primitives (unless the caller
+  // merged shared/reused geometries, e.g. room architecture built from a common geometry kit).
+  if (!keepSources) {
+    const shared = new Set(Object.values(UNIT));
+    group.traverse((o) => { if (o.isMesh && !shared.has(o.geometry)) o.geometry.dispose(); });
+  }
   return out;
 }
 

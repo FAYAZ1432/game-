@@ -2,6 +2,7 @@
 // body length ~1 m (museum enlargement). Each builder returns a baked Group
 // (one merged mesh per material) for minimal draw calls.
 import * as THREE from 'three';
+import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
 import { V, lerp, UNIT, taperTube, lathe, segmented, normalizeUV, ridge, mesh, ball, ellipsoid, spike, limb, bake } from './geo.js';
 import * as M from './materials.js';
 import { textTexture } from './textures.js';
@@ -917,6 +918,70 @@ const BUILDERS = {
   centipede, millipede, caterpillar, pupa, trilobite, appendage, board,
 };
 
+// Setae (sensory bristles / pile) grown on the cuticle after baking: [count, colour, length factor].
+// Area-weighted surface sampling, so dense where there is more cuticle; hairs lean posteriorly (-Z).
+const SETAE = {
+  bee: [2600, 0x6a4a1c, 1.6], spider: [2400, 0x2a1d14, 1.4], caterpillar: [1800, 0x3a2a10, 2.2],
+  butterfly: [1100, 0x3d2c1a, 1.0], mosquito: [700, 0x2a2a2a, 0.7], grasshopper: [700, 0x3a3020, 0.6],
+  nymph: [400, 0x3a3020, 0.5], ant: [500, 0x2a1a0e, 0.6], beetle: [300, 0x1a1208, 0.45],
+  scorpion: [700, 0x3a2a10, 0.6], tick: [350, 0x2a1a10, 0.5], horseshoe: [250, 0x2a2418, 0.5],
+  lobster: [500, 0x4a2a1a, 0.5], shrimp: [300, 0x5a4030, 0.45], crab: [800, 0x3a2414, 0.65],
+  woodlouse: [300, 0x3a3630, 0.4], centipede: [600, 0x3a2410, 0.6], millipede: [400, 0x2a1a10, 0.45],
+  appendage: [300, 0x3a2414, 0.6],
+};
+const _n = new THREE.Vector3(), _p = new THREE.Vector3(), _d = new THREE.Vector3(), _u = new THREE.Vector3(), _w = new THREE.Vector3();
+function growSetae(baked, kind, size) {
+  const spec = SETAE[kind];
+  if (!spec) return;
+  const hosts = baked.children.filter((m) => m.isMesh && m.material.userData?.hairOK);
+  if (!hosts.length) return;
+  const area = hosts.map((m) => {
+    const g = m.geometry, p = g.attributes.position, idx = g.index;
+    const n = idx ? idx.count : p.count;
+    let a = 0;
+    const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+    for (let i = 0; i < n; i += 3) {
+      const i0 = idx ? idx.getX(i) : i, i1 = idx ? idx.getX(i + 1) : i + 1, i2 = idx ? idx.getX(i + 2) : i + 2;
+      A.fromBufferAttribute(p, i0); B.fromBufferAttribute(p, i1); C.fromBufferAttribute(p, i2);
+      a += B.sub(A).cross(C.sub(A)).length() * 0.5;
+    }
+    return a;
+  });
+  const total = area.reduce((x, y) => x + y, 0) || 1;
+  const [count, color, lenK] = spec;
+  const pos = [], nor = [];
+  hosts.forEach((m, hi) => {
+    const n = Math.round((count * area[hi]) / total);
+    if (n < 1) return;
+    const sampler = new MeshSurfaceSampler(m).build();
+    for (let k = 0; k < n; k++) {
+      sampler.sample(_p, _n);
+      const len = size * 0.016 * lenK * (0.55 + Math.random() * 0.9), r = len * 0.07;
+      _d.copy(_n).multiplyScalar(0.62).add(_w.set((Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.2, -0.5)).normalize();
+      _u.set(0, 1, 0); if (Math.abs(_d.y) > 0.9) _u.set(1, 0, 0);
+      const e1 = new THREE.Vector3().crossVectors(_d, _u).normalize(), e2 = new THREE.Vector3().crossVectors(_d, e1);
+      const base = _p.clone().addScaledVector(_n, -r);
+      const tip = base.clone().addScaledVector(_d, len).addScaledVector(_n, len * 0.12); // slight curl
+      const B = [0, 1, 2].map((j) => { const a = (j / 3) * Math.PI * 2; return base.clone().addScaledVector(e1, Math.cos(a) * r).addScaledVector(e2, Math.sin(a) * r); });
+      for (let j = 0; j < 3; j++) {
+        const a = B[j], b = B[(j + 1) % 3];
+        const fn = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(tip, a)).normalize();
+        pos.push(a.x, a.y, a.z, b.x, b.y, b.z, tip.x, tip.y, tip.z);
+        for (let q = 0; q < 3; q++) nor.push(fn.x, fn.y, fn.z);
+      }
+    }
+  });
+  if (!pos.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.computeBoundingSphere();
+  const hair = new THREE.Mesh(g, M.hair(color));
+  hair.castShadow = false; hair.receiveShadow = true;
+  hair.userData.hair = true;
+  baked.add(hair);
+}
+
 // Build + bake a specimen by kind. Result is centred on the turntable and sized to `size` metres.
 export function buildSpecimen(kind, opts = {}, size = 1.0) {
   const make = BUILDERS[kind];
@@ -932,6 +997,7 @@ export function buildSpecimen(kind, opts = {}, size = 1.0) {
   const spine = raw.userData.spine || [V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.max.z), V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.min.z)];
   baked.userData.spine = spine.map((p) => V((p.x - cx) * s, (p.y - box.min.y) * s, (p.z - cz) * s));
   baked.userData.size = size;
+  growSetae(baked, kind, size);
   return baked;
 }
 

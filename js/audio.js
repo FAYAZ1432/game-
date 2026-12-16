@@ -1,5 +1,17 @@
 // Fully procedural audio (Web Audio API): no sound files.
 // Graph: sources -> bus (sfx / amb / ui) -> master -> compressor -> destination.
+//        sfx -> reverb send -> convolver (generated impulse: 'hall' gallery / 'street' facades) -> master.
+// Spaces cross-fade the reverb and the ambience beds (gallery drone <-> night street: wind gusts,
+// city rumble, sodium-lamp hum, crickets, distant passing cars). Footsteps follow the surface.
+
+// Footstep timbres per surface: body (heel thump cutoff), click band, ring (hard floors), grit bursts.
+const STEP = {
+  tile:    { body: 380, click: 2600, q: 2.2, gain: 0.16, dur: 0.05, grit: 0, ring: 1850 },
+  stone:   { body: 330, click: 1750, q: 1.6, gain: 0.15, dur: 0.06, grit: 1, ring: 0 },
+  paver:   { body: 300, click: 1300, q: 1.0, gain: 0.13, dur: 0.07, grit: 3, ring: 0 },
+  asphalt: { body: 260, click: 900,  q: 0.8, gain: 0.11, dur: 0.08, grit: 4, ring: 0 },
+};
+
 export class Audio {
   constructor() {
     this.ctx = null;
@@ -22,6 +34,7 @@ export class Audio {
     this.sfx = this._bus(1.0);
     this.amb = this._bus(0.55);
     this.ui = this._bus(0.6);
+    this.space = 'hall';
     // Shared white-noise buffer (2 s).
     const len = ctx.sampleRate * 2;
     this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -31,7 +44,108 @@ export class Audio {
     this.curve = new Float32Array(1024);
     for (let i = 0; i < 1024; i++) { const x = i / 512 - 1; this.curve[i] = Math.tanh(x * 4); }
     document.addEventListener('visibilitychange', () => { if (!document.hidden && this.ctx.state === 'suspended') this.ctx.resume(); });
+    this._buildReverb();
     this.startAmbience();
+    if (this.pendingSpace) this.setSpace(this.pendingSpace, true);
+  }
+
+  // ----- Space: reverb impulse responses generated from decaying, progressively darker noise -----
+  _impulse(dur, decayPow, early) {
+    const ctx = this.ctx, rate = ctx.sampleRate, len = Math.floor(rate * dur);
+    const buf = ctx.createBuffer(2, len, rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        lp += (Math.random() * 2 - 1 - lp) * (0.18 + 0.7 * (1 - t)); // air absorption: tail gets darker
+        d[i] = lp * Math.pow(1 - t, decayPow);
+      }
+      // Discrete early reflections (street: facades on both sides, slightly different per ear).
+      if (early) for (let k = 0; k < 7; k++) {
+        const i = Math.floor(rate * (early + k * 0.019 + Math.random() * 0.008 + ch * 0.003));
+        if (i < len) d[i] += (Math.random() < 0.5 ? -1 : 1) * (0.55 - k * 0.06);
+      }
+    }
+    const conv = ctx.createConvolver(); conv.buffer = buf;
+    const wet = ctx.createGain(); wet.gain.value = 0;
+    conv.connect(wet).connect(this.master);
+    return { conv, wet, on: false };
+  }
+  _buildReverb() {
+    this.verbSend = this.ctx.createGain(); this.verbSend.gain.value = 0.32;
+    this.sfx.connect(this.verbSend);
+    this.verbs = { hall: this._impulse(2.6, 2.4, 0), street: this._impulse(1.0, 3.2, 0.022) };
+    this.verbLevel = { hall: 0.9, street: 0.6 };
+    this._routeVerb('hall', true);
+  }
+  _routeVerb(name, instant = false) {
+    for (const [k, v] of Object.entries(this.verbs)) {
+      const active = k === name;
+      if (active && !v.on) { this.verbSend.connect(v.conv); v.on = true; }
+      v.wet.gain.setTargetAtTime(active ? this.verbLevel[k] : 0, this.t, instant ? 0.01 : 0.45);
+      // Disconnect the silent convolver once faded (saves audio-thread CPU).
+      if (!active && v.on) setTimeout(() => { if (this.space !== k && v.on) { try { this.verbSend.disconnect(v.conv); } catch (e) { /* already */ } v.on = false; } }, 2500);
+    }
+  }
+  // 'hall' = inside the gallery, 'street' = outdoors at night.
+  setSpace(name, force = false) {
+    if (!this.ctx) { this.pendingSpace = name; return; }
+    if (this.space === name && !force) return;
+    this.space = name;
+    this._routeVerb(name);
+    const out = name === 'street';
+    if (out && !this.outBed) this._buildOutdoorBed();
+    if (this.inMix) this.inMix.gain.setTargetAtTime(out ? 0.18 : 1, this.t, 0.8);
+    if (this.outBed) this.outBed.gain.setTargetAtTime(out ? 1 : 0.0001, this.t, 0.8);
+  }
+
+  // Night street bed: gusting wind, distant city rumble, sodium-lamp hum + scheduled crickets / cars.
+  _buildOutdoorBed() {
+    const ctx = this.ctx;
+    const bed = ctx.createGain(); bed.gain.value = 0.0001; bed.connect(this.amb);
+    this.outBed = bed;
+    const noise = () => { const n = ctx.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true; n.start(0, Math.random() * 1.9); return n; };
+    // Wind: band-passed noise, cutoff and level swept by two slow LFOs (gusts).
+    const wf = ctx.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 420; wf.Q.value = 0.6;
+    const wg = ctx.createGain(); wg.gain.value = 0.16;
+    const l1 = ctx.createOscillator(); l1.frequency.value = 0.07; const l1g = ctx.createGain(); l1g.gain.value = 260; l1.connect(l1g).connect(wf.frequency);
+    const l2 = ctx.createOscillator(); l2.frequency.value = 0.113; const l2g = ctx.createGain(); l2g.gain.value = 0.08; l2.connect(l2g).connect(wg.gain);
+    noise().connect(wf).connect(wg).connect(bed); l1.start(); l2.start();
+    // City rumble.
+    const rf = ctx.createBiquadFilter(); rf.type = 'lowpass'; rf.frequency.value = 150;
+    const rg = ctx.createGain(); rg.gain.value = 0.22;
+    noise().connect(rf).connect(rg).connect(bed);
+    // Sodium lamp / transformer hum (mains 50 Hz harmonics), very low.
+    [100, 200, 300].forEach((f, i) => { const o = ctx.createOscillator(); o.frequency.value = f; const g = ctx.createGain(); g.gain.value = [0.006, 0.003, 0.0015][i]; o.connect(g).connect(bed); o.start(); });
+    const crickets = () => {
+      if (this.space === 'street' && !this.muted) {
+        const f = 4300 + Math.random() * 500, pan = (Math.random() - 0.5) * 1.6, n = 2 + Math.floor(Math.random() * 4);
+        for (let c = 0; c < n; c++) for (let i = 0; i < 4; i++) this._tone(f, 0.025, { gain: 0.012 + Math.random() * 0.01, when: c * 0.32 + i * 0.042, out: bed, pan });
+      }
+      setTimeout(crickets, 700 + Math.random() * 2600);
+    };
+    const car = () => {
+      if (this.space === 'street' && !this.muted) this._carPass(bed);
+      setTimeout(car, 16000 + Math.random() * 20000);
+    };
+    setTimeout(crickets, 400);
+    setTimeout(car, 6000 + Math.random() * 6000);
+  }
+  // Distant car passing on a parallel street: tyre/engine noise swelling and panning across.
+  _carPass(out) {
+    const ctx = this.ctx, t0 = this.t, dur = 5 + Math.random() * 2;
+    const n = ctx.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.7;
+    f.frequency.setValueAtTime(260, t0); f.frequency.linearRampToValueAtTime(820, t0 + dur * 0.5); f.frequency.linearRampToValueAtTime(240, t0 + dur);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.09, t0 + dur * 0.5); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    const p = ctx.createStereoPanner(); const dir = Math.random() < 0.5 ? 1 : -1;
+    p.pan.setValueAtTime(-0.9 * dir, t0); p.pan.linearRampToValueAtTime(0.9 * dir, t0 + dur);
+    const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(48, t0); o.frequency.linearRampToValueAtTime(58, t0 + dur * 0.5); o.frequency.linearRampToValueAtTime(44, t0 + dur);
+    const og = ctx.createGain(); og.gain.value = 0.25; const of = ctx.createBiquadFilter(); of.type = 'lowpass'; of.frequency.value = 200;
+    o.connect(of).connect(og).connect(g);
+    n.connect(f).connect(g).connect(p).connect(out);
+    n.start(t0); o.start(t0); n.stop(t0 + dur + 0.1); o.stop(t0 + dur + 0.1);
   }
 
   _bus(gain) { const g = this.ctx.createGain(); g.gain.value = gain; g.connect(this.master); return g; }
@@ -66,7 +180,7 @@ export class Audio {
     src.start(t0, Math.random() * 1.5);
     src.stop(t0 + dur + 0.05);
   }
-  _tone(freq, dur, { type = 'sine', gain = 0.3, attack = 0.005, out = this.sfx, when = 0, slideTo, detune = 0 } = {}) {
+  _tone(freq, dur, { type = 'sine', gain = 0.3, attack = 0.005, out = this.sfx, when = 0, slideTo, detune = 0, pan = 0 } = {}) {
     if (!this.ctx) return;
     const t0 = this.t + when;
     const o = this.ctx.createOscillator();
@@ -76,16 +190,34 @@ export class Audio {
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(gain, t0 + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g).connect(out);
+    let node = o.connect(g);
+    if (pan) { const p = this.ctx.createStereoPanner(); p.pan.value = pan; node = node.connect(p); }
+    node.connect(out);
     o.start(t0); o.stop(t0 + dur + 0.05);
   }
 
   // ----- game sounds -----
-  step(run) {
-    const pan = (Math.random() - 0.5) * 0.3;
-    this._noise(run ? 0.12 : 0.09, { type: 'lowpass', freq: run ? 420 : 300, q: 0.7, gain: run ? 0.5 : 0.32, decay: run ? 0.12 : 0.09, pan });
-    this._noise(0.04, { type: 'highpass', freq: 3000, gain: run ? 0.06 : 0.035, decay: 0.04, pan });
-    this._tone(run ? 70 : 60, 0.08, { gain: run ? 0.25 : 0.15, slideTo: 40 });
+  // Footstep: heel strike (body thump) + surface click, toe roll a moment later, surface grit and a
+  // faint ring on hard floors. Level, pitch and timing are randomised so no two steps are identical.
+  step(run = false, surface = 'tile', pan = 0, speed = 3.4) {
+    if (!this.ctx) return;
+    const S = STEP[surface] || STEP.tile;
+    const r = () => 0.88 + Math.random() * 0.24;
+    const L = (run ? 1.0 : 0.6) * Math.min(1.25, 0.75 + speed / 12) * r();
+    const toe = (run ? 0.05 : 0.085) * r();
+    this._noise(run ? 0.1 : 0.085, { type: 'lowpass', freq: S.body * r(), q: 0.8, gain: 0.42 * L, decay: run ? 0.1 : 0.08, pan });
+    this._tone((run ? 72 : 62) * r(), 0.07, { gain: 0.15 * L, slideTo: 38, pan });
+    this._noise(S.dur, { type: 'bandpass', freq: S.click * r(), q: S.q, gain: S.gain * L, decay: S.dur, pan });
+    this._noise(0.05, { type: 'bandpass', freq: S.click * 1.3 * r(), q: S.q * 0.8, gain: S.gain * 0.5 * L, decay: 0.05, when: toe, pan });
+    for (let i = 0; i < S.grit + (run ? 1 : 0); i++) this._noise(0.014, { type: 'highpass', freq: 3500 + Math.random() * 3000, gain: (0.012 + Math.random() * 0.022) * L, decay: 0.014, when: Math.random() * 0.13, pan });
+    if (S.ring) this._noise(0.22, { type: 'bandpass', freq: S.ring * r(), q: 14, gain: 0.045 * L, decay: 0.22, pan });
+  }
+
+  // One breath (inhale + exhale); k = effort 0..1.
+  breath(k = 0.5) {
+    const g = 0.035 + k * 0.1;
+    this._noise(0.4, { type: 'bandpass', freq: 700 + Math.random() * 160, q: 0.8, gain: g, attack: 0.12, decay: 0.4, out: this.ui });
+    this._noise(0.34, { type: 'bandpass', freq: 1200 + Math.random() * 220, q: 0.7, gain: g * 0.8, attack: 0.04, decay: 0.34, when: 0.46 - k * 0.12, out: this.ui });
   }
 
   phone(open) {
@@ -235,13 +367,14 @@ export class Audio {
     const nf = ctx.createBiquadFilter(); nf.type = 'lowpass'; nf.frequency.value = 120;
     const ng = ctx.createGain(); ng.gain.value = 0.25;
     n.connect(nf).connect(ng).connect(lp); n.start();
-    lp.connect(g).connect(this.amb);
+    this.inMix = ctx.createGain(); this.inMix.gain.value = this.space === 'street' ? 0.18 : 1;
+    lp.connect(g).connect(this.inMix).connect(this.amb);
     this.ambGain = g;
     const creak = () => {
       if (!this.muted && Math.random() < 0.8) {
         const f0 = 180 + Math.random() * 300;
-        this._tone(f0, 1.2 + Math.random(), { type: 'sawtooth', gain: 0.025, slideTo: f0 * (0.7 + Math.random() * 0.6), out: this.amb, attack: 0.3 });
-        if (Math.random() < 0.4) this._noise(0.05, { type: 'bandpass', freq: 2500, q: 3, gain: 0.05, out: this.amb, when: 0.4 });
+        this._tone(f0, 1.2 + Math.random(), { type: 'sawtooth', gain: 0.025, slideTo: f0 * (0.7 + Math.random() * 0.6), out: this.inMix, attack: 0.3 });
+        if (Math.random() < 0.4) this._noise(0.05, { type: 'bandpass', freq: 2500, q: 3, gain: 0.05, out: this.inMix, when: 0.4 });
       }
       setTimeout(creak, 5000 + Math.random() * 9000);
     };
@@ -329,4 +462,5 @@ export class Audio {
     this._noise(0.08, { type: 'lowpass', freq: 700, gain: 0.18, when: 0.22, out: this.ui });
   }
   power() { [392, 523, 659, 784, 1046].forEach((f, i) => this._tone(f, 0.3, { out: this.ui, gain: 0.14, type: 'triangle', when: i * 0.06 })); }
+  ready() { this._tone(1175, 0.12, { out: this.ui, gain: 0.06, type: 'sine' }); this._tone(1568, 0.16, { out: this.ui, gain: 0.05, type: 'sine', when: 0.07 }); }
 }

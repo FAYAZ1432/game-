@@ -404,14 +404,16 @@ export const ROOMS = [
 export const MONSTER_NAME = 'المفصلي العملاق';
 
 // ---------- Dissection & abilities ----------
-// Active powers (keys 1-4), the automatic shell, and the passive respiratory perk.
+// Permanent abilities: active powers (keys 1-4, recharge after each use), the automatic shell
+// (blocks a catch, then recharges) and the passive respiratory perk (always on, stacks).
+// Extra sources of the same ability raise its level: faster recharge, stronger effect.
 export const POWERS_INFO = {
-  dash:  { name: 'اندفاع', icon: '💨', key: '1', desc: 'انطلاقة سريعة لثوانٍ دون استهلاك الطاقة.' },
-  web:   { name: 'شبكة حرير', icon: '🕸️', key: '2', desc: 'تُبطئ الوحش بشدة لعدة ثوانٍ.' },
-  sting: { name: 'لسعة سامة', icon: '🦂', key: '3', desc: 'تشلّ الوحش مؤقتاً.' },
-  cloud: { name: 'سحابة منفّرة', icon: '☁️', key: '4', desc: 'تربك الوحش فيبتعد عنك.' },
-  shell: { name: 'درع كايتيني', icon: '🛡️', key: 'تلقائي', desc: 'يصدّ إمساكة واحدة من الوحش.' },
-  lung:  { name: 'تنفس محسّن', icon: '🫁', key: 'دائم', desc: 'يزيد سعة طاقة الركض وسرعة استعادتها.' },
+  dash:  { name: 'اندفاع', icon: '💨', key: '1', desc: 'انطلاقة سريعة لثوانٍ دون استهلاك الطاقة، وتُشحن ذاتياً.' },
+  web:   { name: 'شبكة حرير', icon: '🕸️', key: '2', desc: 'تُبطئ الوحش بشدة لعدة ثوانٍ، وتُشحن ذاتياً.' },
+  sting: { name: 'لسعة سامة', icon: '🦂', key: '3', desc: 'تشلّ الوحش مؤقتاً، وتُشحن ذاتياً.' },
+  cloud: { name: 'سحابة منفّرة', icon: '☁️', key: '4', desc: 'تربك الوحش فيبتعد عنك، وتُشحن ذاتياً.' },
+  shell: { name: 'درع كايتيني', icon: '🛡️', key: 'تلقائي', desc: 'يصدّ إمساكة الوحش تلقائياً ثم يُعاد شحنه.' },
+  lung:  { name: 'تنفس محسّن', icon: '🫁', key: 'دائم', desc: 'يزيد سعة طاقة الركض وسرعة استعادتها دائماً.' },
 };
 
 // Per-exhibit ability inspired by the organism's real trait.

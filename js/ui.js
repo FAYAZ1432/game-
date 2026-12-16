@@ -1,41 +1,53 @@
-// DOM UI: HUD, toast, phone (discoveries log), info panel, quiz panel, menus.
-import { ROOMS, POWERS_INFO } from './content.js';
+// DOM UI: HUD (objectives, tools, hints, stamina), subtitles + cinematic bars, final-fight HUD
+// (boss bar, health, abilities, vibration ring), the modern phone (discoveries with their Biology 1
+// properties, messages from the teacher, abilities only during the final fight), the PC database
+// window, dissection panel, quiz panel and menus. DOM writes are quantised so nothing churns per frame.
+import { ROOMS, POWERS_INFO, POWER_ORDER, groupFacts, TEACHER } from './content.js';
 import { ROOM } from './config.js';
 import { toAr, shuffle } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const LETTERS = ['أ', 'ب', 'ج', 'د'];
+const clock = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 export class UI {
   constructor(audio) {
     this.audio = audio;
-    this.modal = null; // 'info' | 'quiz' | 'settings' | 'pause' | 'dead' | 'win' | 'title'
+    this.modal = null; // 'info' | 'quiz' | 'pc' | 'phone' | 'settings' | 'pause' | 'dead' | 'win' | 'title'
     this.phoneOpen = false;
     this._toastT = 0;
     this.allExhibits = ROOMS.flatMap((r, ri) => r.exhibits.map((e) => ({ ...e, room: ri })));
+    this.byId = new Map(this.allExhibits.map((e) => [e.id, e]));
     this.discovered = new Set();
-    this.abilities = [];  // [{name, type, why, icon, from}]
-    this.powers = { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 };
-    this._stam = -1; this._tens = -1;
+    this.order = [];          // discovery order (newest last)
+    this.msgs = []; this.unread = 0;
+    this.tab = 'found';
+    this._stam = -1; this._tens = -1; this._hp = -1; this._boss = -1; this._ab = {};
     this._renderPhone();
-    this.renderPowers(this.powers, this.abilities);
-    setInterval(() => { const d = new Date(); $('phone-clock').textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }, 1000);
+    $('phone-tabs').addEventListener('click', (e) => { const t = e.target.closest('button')?.dataset.tab; if (t) { this.audio.click(); this.phoneTab(t); } });
+    $('phone-list').addEventListener('click', (e) => { const li = e.target.closest('li[data-id]'); if (li) { this.audio.keyClick(); this._detail(li.dataset.id); } });
+    $('phone-back').onclick = () => { this.audio.click(); this.phoneTab('found'); };
+    setInterval(() => { $('phone-clock').textContent = clock(); }, 1000);
+    $('phone-clock').textContent = clock();
   }
 
   show(id) { $(id).classList.remove('hidden'); }
   hide(id) { $(id).classList.add('hidden'); }
 
   // ----- HUD -----
-  setRoom(i, room) {
-    if (i < 0) { $('room-num').textContent = 'أمام المعرض'; $('room-title').textContent = 'المطاردة الافتتاحية'; return; }
-    const last = i >= ROOM.COUNT;
-    $('room-num').textContent = last ? 'خارج المعرض' : `الغرفة ${toAr(i + 1)} / ${toAr(ROOM.COUNT)}`;
-    $('room-title').textContent = last ? 'اهرب بعيداً!' : ROOMS[i].title;
+  setRoom(i) {
+    let num, title;
+    if (i < 0) { num = 'أمام المعرض'; title = 'المطاردة الافتتاحية'; }
+    else if (i < ROOM.COUNT) { num = `الممر ${toAr(i + 1)} / ${toAr(ROOM.COUNT)}`; title = ROOMS[i].title; }
+    else if (i === ROOM.COUNT) { num = 'القاعة الكبرى'; title = 'المواجهة الأخيرة'; }
+    else { num = 'خارج المعرض'; title = 'النجاة'; }
+    $('room-num').textContent = num;
+    $('room-title').textContent = title;
   }
-  setObjectives(list) {
-    $('objectives').innerHTML = list.map((o) => `<li class="${o.state}">${o.text}</li>`).join('');
-  }
+  setObjectives(list) { $('objectives').innerHTML = list.map((o) => `<li class="${o.state}">${o.text}</li>`).join(''); }
   hint(text) {
+    if (text === this._hintText) return;
+    this._hintText = text;
     const h = $('interact-hint');
     if (text) { h.textContent = text; h.classList.add('show'); $('crosshair').classList.add('active'); }
     else { h.classList.remove('show'); $('crosshair').classList.remove('active'); }
@@ -47,19 +59,21 @@ export class UI {
     clearTimeout(this._toastT);
     this._toastT = setTimeout(() => t.classList.remove('show'), ms);
   }
-  chase(on) {
-    $('alarm-overlay').classList.toggle('on', on);
-    $('chase-banner').classList.toggle('hidden', !on);
-  }
+  // Alarm lighting cue (red pulse at the screen edges): no text, the room itself warns you.
+  chase(on) { $('alarm-overlay').classList.toggle('on', on); }
   flash(alpha = 0.6) {
     const f = $('flash');
     f.style.transition = 'none'; f.style.opacity = alpha;
     requestAnimationFrame(() => { f.style.transition = 'opacity 0.6s'; f.style.opacity = 0; });
   }
+  hurtFlash(alpha = 0.8) {
+    const f = $('hurt');
+    f.style.transition = 'none'; f.style.opacity = alpha;
+    requestAnimationFrame(() => { f.style.transition = 'opacity 0.9s'; f.style.opacity = 0; });
+  }
   setMuteIcon(m) { $('btn-mute').textContent = m ? '🔇' : '🔊'; $('btn-pause-mute').textContent = m ? 'تشغيل الصوت' : 'كتم الصوت'; }
   fps(v, dpr) { $('fps').textContent = `${v.toFixed(0)} FPS${dpr ? ` · ×${dpr.toFixed(2)}` : ''}`; }
 
-  // Sprint stamina bar (k = 0..1). Turns red while exhausted; DOM writes only on visible change.
   stamina(k, exhausted, dashing) {
     const v = Math.round(k * 200) / 200;
     const bar = $('stamina');
@@ -68,7 +82,6 @@ export class UI {
     bar.classList.toggle('dash', dashing);
     bar.classList.toggle('full', v >= 1 && !dashing);
   }
-  // Monster-proximity tension (0..1): red heartbeat vignette + desaturating edge.
   tension(k) {
     const v = Math.round(k * 50) / 50;
     if (v === this._tens) return;
@@ -81,88 +94,188 @@ export class UI {
     $('chip-flash').classList.toggle('on', flash);
     $('chip-xray').classList.toggle('on', xray);
   }
-
-  // Permanent ability slots (HUD) + "always-active abilities" section (phone). Levels, not counts:
-  // an owned ability is never consumed; actives show a recharge sweep, passives are always on.
-  renderPowers(levels, abilities) {
-    this.powers = levels; this.abilities = abilities;
-    this._cd = {};
-    const slot = (type) => {
-      const info = POWERS_INFO[type], lv = levels[type] || 0;
-      const passive = type === 'lung';
-      return `<div class="pslot ${lv ? 'owned ready' : 'empty'} ${passive ? 'passive' : ''}" data-type="${type}" title="${info.name}: ${info.desc}${lv ? ' (قدرة دائمة)' : ''}">
-        <span class="pkey">${info.key}</span><span class="picon">${info.icon}</span>
-        ${lv ? `<span class="pperm">∞</span>${lv > 1 ? `<span class="pnum">${toAr(lv)}</span>` : ''}` : ''}<span class="pcd"></span></div>`;
-    };
-    $('powers').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell', 'lung'].map(slot).join('');
-    $('phone-power-grid').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell', 'lung'].map((type) => {
-      const info = POWERS_INFO[type], lv = levels[type] || 0;
-      const state = !lv ? 'غير مكتسبة' : type === 'lung' ? 'مفعّلة دائماً ✓' : type === 'shell' ? 'تلقائية دائماً ✓' : 'مفعّلة دائماً ✓';
-      return `<div class="ppw ${lv ? 'owned' : 'empty'}" data-type="${type}"><b>${info.icon}${lv > 1 ? ` <em>م${toAr(lv)}</em>` : ''}</b><span>${info.name}</span><small>${info.key}</small><i class="pstate">${state}</i></div>`;
-    }).join('');
-    $('phone-abilities').innerHTML = abilities.length
-      ? abilities.slice().reverse().map((a) => `<li><span class="badge">${POWERS_INFO[a.type].icon}</span><div><div class="nm">${a.name} <span class="perm-tag">دائمة</span></div><div class="gp">من ${a.from}: ${a.why}</div></div></li>`).join('')
-      : '<li class="locked"><div class="gp">شرّح المعروضات بالنقر عليها لتكسب قدرات دائمة.</div></li>';
+  tools({ knife = false, hook = false, key = false } = {}) {
+    $('chip-knife').classList.toggle('hidden', !knife);
+    $('chip-hook').classList.toggle('hidden', !hook);
+    $('chip-key').classList.toggle('hidden', !key);
   }
-  // Per-frame recharge display (quantised so the DOM is touched only when something visibly changes).
-  updateCooldowns(levels, cd, cdMax, force = false) {
-    for (const type of ['dash', 'web', 'sting', 'cloud', 'shell']) {
-      if (!levels[type]) continue;
-      const k = cd[type] > 0 ? Math.min(1, cd[type] / cdMax(type)) : 0;
-      const secs = Math.ceil(cd[type]);
-      const key = Math.round(k * 72) + ':' + secs;
-      if (!force && this._cd[type] === key) continue;
-      this._cd[type] = key;
-      const el = document.querySelector(`#powers .pslot[data-type="${type}"]`);
-      if (el) {
-        el.style.setProperty('--cd', k.toFixed(3));
-        el.classList.toggle('ready', k === 0);
-        el.querySelector('.pcd').textContent = k > 0 ? toAr(secs) : '';
-      }
-      const ph = document.querySelector(`#phone-power-grid .ppw[data-type="${type}"] .pstate`);
-      if (ph) ph.textContent = k > 0 ? `تُشحن ${toAr(secs)} ث` : type === 'shell' ? 'تلقائية دائماً ✓' : 'مفعّلة دائماً ✓';
+
+  // ----- Dialogue & cinematics -----
+  subtitle(name, text, { skip = true, urgent = false } = {}) {
+    const el = $('subtitle');
+    if (!text) { el.classList.add('hidden'); return; }
+    $('sub-name').textContent = name || '';
+    $('sub-text').textContent = text;
+    $('sub-skip').classList.toggle('hidden', !skip);
+    el.classList.toggle('urgent', urgent);
+    el.classList.remove('hidden');
+    el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+  }
+  letterbox(on) { $('letterbox').classList.toggle('on', on); document.body.classList.toggle('cine', on); }
+  fade(alpha, secs = 1.2) { const f = $('fade'); f.style.transitionDuration = `${secs}s`; f.style.opacity = alpha; }
+
+  // ----- Final fight HUD -----
+  fightHUD(on) {
+    ['boss', 'hp', 'abilities'].forEach((id) => $(id).classList.toggle('hidden', !on));
+    $('tab-powers').classList.toggle('hidden', !on);
+    this._hp = -1; this._boss = -1;
+  }
+  boss(k, hit = false) {
+    const v = Math.round(Math.max(0, k) * 200) / 200;
+    if (v !== this._boss) { this._boss = v; $('boss').querySelector('.boss-bar div').style.width = `${v * 100}%`; }
+    if (hit) { const b = $('boss'); b.classList.remove('hit'); void b.offsetWidth; b.classList.add('hit'); }
+  }
+  hp(k) {
+    const v = Math.round(Math.max(0, k) * 200) / 200;
+    if (v === this._hp) return;
+    this._hp = v;
+    $('hp').firstElementChild.style.width = `${v * 100}%`;
+    $('hp').classList.toggle('low', v < 0.3);
+  }
+  // Abilities: hidden until the final fight starts, then listed (HUD side panel + phone tab).
+  renderAbilities(levels) {
+    this._ab = {};
+    const row = (type) => {
+      const info = POWERS_INFO[type], lv = levels[type] || 0;
+      return `<li data-type="${type}" class="${lv ? 'on' : 'off'}"><span class="ai">${info.icon}</span><div><b>${info.name}${lv > 1 ? ` <em>×${toAr(lv)}</em>` : ''}</b><small>${info.desc}</small></div><i class="st">${lv ? 'جاهزة' : '—'}</i></li>`;
+    };
+    $('ability-list').innerHTML = POWER_ORDER.map(row).join('');
+    $('phone-powers').innerHTML = POWER_ORDER.map((type) => {
+      const info = POWERS_INFO[type], lv = levels[type] || 0;
+      return `<li class="${lv ? '' : 'off'}"><span class="ai">${info.icon}</span><div><b>${info.name}${lv > 1 ? ` (×${toAr(lv)})` : ''}</b><small>${info.desc}</small></div></li>`;
+    }).join('');
+  }
+  // state: { type: { k: recharge fraction 0..1, text } }
+  updateAbilities(state) {
+    for (const type of POWER_ORDER) {
+      const s = state[type]; if (!s) continue;
+      const key = `${Math.round(s.k * 40)}:${s.text}`;
+      if (this._ab[type] === key) continue;
+      this._ab[type] = key;
+      const li = document.querySelector(`#ability-list li[data-type="${type}"]`);
+      if (!li) continue;
+      li.style.setProperty('--cd', s.k.toFixed(3));
+      li.querySelector('.st').textContent = s.text;
     }
   }
-  pulsePower(type) {
-    const el = document.querySelector(`#powers .pslot[data-type="${type}"]`);
-    if (!el) return;
-    el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire');
+  pulseAbility(type) {
+    const li = document.querySelector(`#ability-list li[data-type="${type}"]`);
+    if (!li) return;
+    li.classList.remove('fire'); void li.offsetWidth; li.classList.add('fire');
+  }
+  // Vibration sensing: a red arc around the crosshair pointing where the lunge comes from (deg, 0 = ahead, clockwise).
+  sense(deg) {
+    const el = $('sense');
+    el.style.setProperty('--a', `${deg}deg`);
+    el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+    clearTimeout(this._senseT);
+    this._senseT = setTimeout(() => el.classList.remove('on'), 1100);
   }
 
   // ----- Phone -----
   discover(ex) {
     if (this.discovered.has(ex.id)) return false;
     this.discovered.add(ex.id);
+    this.order.push(ex.id);
     this._renderPhone(ex.id);
-    const ping = $('phone-ping');
-    ping.textContent = `📱 أُضيف إلى السجل: ${ex.name}`;
-    ping.classList.remove('hidden');
-    clearTimeout(this._pingT);
-    this._pingT = setTimeout(() => ping.classList.add('hidden'), 2600);
+    this._ping(`📱 أُضيف إلى السجل: ${ex.name}`, 'سجل المفصليات · الآن');
     return true;
   }
-  resetDiscoveries() { this.discovered.clear(); this._renderPhone(); }
+  resetDiscoveries() {
+    this.discovered.clear(); this.order = [];
+    this.msgs = []; this.unread = 0;
+    $('phone-msgs').innerHTML = '';
+    this._badge();
+    this.phoneTab('found');
+    this._renderPhone();
+  }
+  get discoveredDefs() { return this.order.map((id) => this.byId.get(id)).filter(Boolean); }
   _renderPhone(newId) {
     const total = this.allExhibits.length, n = this.discovered.size;
-    $('phone-count').textContent = `${toAr(n)} / ${toAr(total)}`;
+    $('phone-count').textContent = `${toAr(n)} من ${toAr(total)} مكتشف`;
     $('phone-progress').firstElementChild.style.width = `${(n / total) * 100}%`;
-    const found = this.allExhibits.filter((e) => this.discovered.has(e.id));
-    const locked = this.allExhibits.filter((e) => !this.discovered.has(e.id));
+    const found = this.discoveredDefs.slice().reverse();
+    const lockedN = total - n;
     $('phone-list').innerHTML = [
-      ...found.reverse().map((e) => `<li class="${e.id === newId ? 'new' : ''}"><div class="badge">${e.icon}</div><div><div class="nm">${e.name}</div><div class="gp">${e.group} · الغرفة ${toAr(e.room + 1)}</div></div></li>`),
-      ...locked.map((e) => `<li class="locked"><div class="badge">❔</div><div><div class="nm">غير مكتشف</div><div class="gp">الغرفة ${toAr(e.room + 1)}</div></div></li>`),
+      ...found.map((e) => `<li data-id="${e.id}" class="${e.id === newId ? 'new' : ''}"><div class="badge">${e.icon}</div><div><div class="nm">${e.name}</div><div class="gp">${e.group} · الممر ${toAr(e.room + 1)}</div></div><span class="chev">‹</span></li>`),
+      ...(lockedN ? [`<li class="locked"><div class="badge">❔</div><div><div class="nm">${toAr(lockedN)} غير مكتشف</div><div class="gp">شرّح العينات في الغرف الجانبية</div></div></li>`] : []),
     ].join('');
+  }
+  _detail(id) {
+    const e = this.byId.get(id); if (!e) return;
+    const facts = groupFacts(e.group);
+    $('phone-detail').innerHTML = `
+      <div class="ph-hero"><div class="badge">${e.icon}</div><div><h4>${e.name}</h4><div class="sci">${e.sci || ''}</div><span class="ph-chip">${e.group}</span></div></div>
+      <div class="ph-card"><h5>الخصائص</h5><ul>${e.points.map((p) => `<li>${p}</li>`).join('')}</ul></div>
+      <div class="ph-card"><h5>صفات ${e.group} (أحياء ١)</h5><ul>${facts.map((p) => `<li>${p}</li>`).join('')}</ul></div>`;
+    this.phoneTab('detail');
+  }
+  phoneTab(tab) {
+    this.tab = tab;
+    const pages = { found: 'phone-list', detail: 'phone-detail', msgs: 'phone-msgs', powers: 'phone-powers' };
+    Object.entries(pages).forEach(([k, id]) => $(id).classList.toggle('hidden', k !== tab));
+    [...$('phone-tabs').children].forEach((b) => b.classList.toggle('on', b.dataset.tab === tab || (tab === 'detail' && b.dataset.tab === 'found')));
+    $('phone-back').classList.toggle('hidden', tab !== 'detail');
+    $('phone-title').textContent = tab === 'msgs' ? 'الرسائل' : tab === 'powers' ? 'القدرات العلمية' : 'سجل المفصليات';
+    if (tab === 'msgs') { this.unread = 0; this._badge(); }
+  }
+  // A message from the teacher arrives on the phone (notification + unread badge).
+  message(text) {
+    this.msgs.push({ text, time: clock() });
+    $('phone-msgs').insertAdjacentHTML('beforeend', `<li><b>${TEACHER}</b>${text}<time>${clock()}</time></li>`);
+    if (!(this.phoneOpen && this.tab === 'msgs')) { this.unread++; this._badge(); }
+    this._ping(`💬 ${TEACHER}: ${text.length > 60 ? text.slice(0, 58) + '…' : text}`, 'رسالة جديدة · اضغط F');
+    this.audio.message();
+  }
+  _badge() { const b = $('msg-badge'); b.textContent = toAr(this.unread); b.classList.toggle('hidden', !this.unread); }
+  _ping(text, sub) {
+    const ping = $('phone-ping');
+    ping.innerHTML = `${text}<small>${sub}</small>`;
+    ping.classList.remove('hidden');
+    ping.style.animation = 'none'; void ping.offsetWidth; ping.style.animation = '';
+    clearTimeout(this._pingT);
+    this._pingT = setTimeout(() => ping.classList.add('hidden'), 3200);
   }
   togglePhone(force) {
     this.phoneOpen = force ?? !this.phoneOpen;
     $('phone').classList.toggle('open', this.phoneOpen);
     $('phone').setAttribute('aria-hidden', String(!this.phoneOpen));
     this.audio.phone(this.phoneOpen);
-    if (this.phoneOpen) $('phone-ping').classList.add('hidden');
+    if (this.phoneOpen) {
+      $('phone-ping').classList.add('hidden');
+      if (this.tab === 'msgs') { this.unread = 0; this._badge(); }
+    }
   }
 
-  // ----- Info panel: layered dissection stepper -----
-  // steps: [{ title, icon, html }]; onStep(i) is called when a layer is revealed; onClose(completed) at the end.
+  // ----- PC database window -----
+  // list: discovered exhibit defs; onSelect(def) -> whether the inside view is available; onInside(on).
+  openPC(list, { onSelect, onInside, onClose }) {
+    this.modal = 'pc';
+    const items = list.slice().reverse(); // newest first
+    $('pc-count').textContent = `المكتشفات: ${toAr(items.length)} من ${toAr(this.allExhibits.length)}`;
+    $('pc-empty').classList.toggle('hidden', items.length > 0);
+    const inside = $('btn-pc-inside');
+    let on = false;
+    const select = (i) => {
+      const e = items[i];
+      [...$('pc-list').children].forEach((li, k) => li.classList.toggle('on', k === i));
+      const facts = groupFacts(e.group);
+      $('pc-info').innerHTML = `<h3>${e.icon} ${e.name}</h3><div class="sci">${e.sci || ''}</div><span class="tag">${e.group} · الممر ${toAr(e.room + 1)}</span>
+        <h4>الخصائص</h4><ul>${e.points.map((p) => `<li>${p}</li>`).join('')}</ul>
+        <h4>صفات المجموعة في أحياء ١</h4><ul>${facts.map((p) => `<li>${p}</li>`).join('')}</ul>`;
+      on = false; inside.classList.remove('on');
+      inside.disabled = !onSelect(e);
+      this.audio.keyClick();
+    };
+    $('pc-list').innerHTML = items.map((e) => `<li><span>${e.icon}</span><div>${e.name}<small>${e.group}</small></div></li>`).join('');
+    [...$('pc-list').children].forEach((li, k) => { li.onclick = () => select(k); });
+    inside.onclick = () => { if (inside.disabled) return; on = !on; inside.classList.toggle('on', on); onInside(on); this.audio.scalpel(); };
+    $('btn-pc-close').onclick = () => { this.audio.click(); this.hide('screen-pc'); this.modal = null; onClose(); };
+    this.show('screen-pc');
+    if (items.length) select(0); else { $('pc-info').innerHTML = ''; inside.disabled = true; }
+  }
+
+  // ----- Dissection panel: layered stepper -----
   openInfo(ex, { steps, onStep, onClose }) {
     this.modal = 'info';
     $('info-tag').textContent = ex.group;
@@ -182,7 +295,6 @@ export class UI {
     $('btn-info-next').onclick = () => {
       if (i >= steps.length - 1) return;
       i++;
-      this.audio.scalpel();
       onStep?.(i);
       render();
     };
@@ -192,7 +304,6 @@ export class UI {
   }
 
   // ----- Quiz -----
-  // questions: [{q,o,a,e}] (correct option at index a). Options are reshuffled on each show.
   openQuiz(title, questions, { onDone, onClose, stats }) {
     this.modal = 'quiz';
     const queue = questions.map((q, i) => ({ ...q, id: i, tries: 0 }));
@@ -251,20 +362,21 @@ export class UI {
     this.show('screen-quiz');
   }
 
-  // ----- Victory summary -----
-  winSummary({ time, acc, deaths, found, total, dissected, powersUsed, answered, abilities }) {
+  // ----- Victory summary (Arabic, RTL) -----
+  winSummary({ time, acc, deaths, found, total, dissected, answered, abilities, fight, memorial }) {
+    $('win-memorial').textContent = memorial || '';
     $('win-stats').innerHTML = `
       <div><b>${time}</b>الزمن</div>
       <div><b>${toAr(acc)}٪</b>دقة الإجابات</div>
       <div><b>${toAr(answered)}</b>إجابات</div>
-      <div><b>${toAr(deaths)}</b>مرات الإمساك بك</div>
       <div><b>${toAr(found)}/${toAr(total)}</b>المكتشفات</div>
       <div><b>${toAr(dissected)}</b>عينات مشرّحة</div>
-      <div><b>${toAr(powersUsed)}</b>قدرات استُخدمت</div>
-      <div><b>${toAr(abilities.length)}</b>قدرات مكتسبة</div>
+      <div><b>${toAr(deaths)}</b>مرات الإمساك بك</div>
+      <div><b>${toAr(fight.hits)}</b>طعنات أصابت الوحش</div>
+      <div><b>${toAr(fight.parries)}</b>صدّات ناجحة</div>
       <div><b>${acc >= 85 ? '🏅' : acc >= 60 ? '🥈' : '📘'}</b>${acc >= 85 ? 'عالم مفصليات' : acc >= 60 ? 'مستكشف جيد' : 'راجع الفصل'}</div>`;
     $('win-abilities').innerHTML = abilities.length
       ? abilities.map((a) => `<span title="${a.why}">${POWERS_INFO[a.type].icon} ${a.name}</span>`).join('')
-      : '<span class="muted">لم تكتسب قدرات هذه المرة: شرّح العينات في المحاولة القادمة.</span>';
+      : '<span class="muted">لم تكتسب قدرات هذه المرة.</span>';
   }
 }

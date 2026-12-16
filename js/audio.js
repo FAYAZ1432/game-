@@ -10,6 +10,7 @@ const STEP = {
   stone:   { body: 330, click: 1750, q: 1.6, gain: 0.15, dur: 0.06, grit: 1, ring: 0 },
   paver:   { body: 300, click: 1300, q: 1.0, gain: 0.13, dur: 0.07, grit: 3, ring: 0 },
   asphalt: { body: 260, click: 900,  q: 0.8, gain: 0.11, dur: 0.08, grit: 4, ring: 0 },
+  carpet:  { body: 240, click: 700,  q: 0.6, gain: 0.05, dur: 0.09, grit: 0, ring: 0 },
 };
 
 export class Audio {
@@ -30,7 +31,9 @@ export class Audio {
     this.comp.threshold.value = -14; this.comp.ratio.value = 4;
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : this.volume;
-    this.master.connect(this.comp).connect(ctx.destination);
+    // Master low-pass: wide open normally, closes for slow-motion / stunned moments.
+    this.duck = ctx.createBiquadFilter(); this.duck.type = 'lowpass'; this.duck.frequency.value = 20000; this.duck.Q.value = 0.5;
+    this.master.connect(this.duck).connect(this.comp).connect(ctx.destination);
     this.sfx = this._bus(1.0);
     this.amb = this._bus(0.55);
     this.ui = this._bus(0.6);
@@ -166,7 +169,7 @@ export class Audio {
     const t0 = this.t + when;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuf;
-    src.loop = dur > 1.9;
+    src.loop = true; // random start offset: loop so short and long bursts never run off the 2 s buffer
     const f = this.ctx.createBiquadFilter();
     f.type = type; f.frequency.setValueAtTime(freq, t0); f.Q.value = q;
     if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t0 + dur);
@@ -230,33 +233,101 @@ export class Audio {
   discover() { [660, 990].forEach((f, i) => this._tone(f, 0.18, { out: this.ui, gain: 0.16, type: 'sine', when: i * 0.09 })); }
   locked() { this._tone(220, 0.12, { out: this.ui, gain: 0.2, type: 'square' }); this._tone(180, 0.15, { out: this.ui, gain: 0.2, type: 'square', when: 0.12 }); }
 
-  // Electro-mechanical fire bell: inharmonic partials hammered at ~16 Hz + horn.
-  alarmStart() {
-    if (!this.ctx || this.loops.alarm) return;
-    const ctx = this.ctx, t0 = this.t;
-    const bell = ctx.createGain(); bell.gain.value = 0;
-    const lfo = ctx.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 16;
-    const lfoG = ctx.createGain(); lfoG.gain.value = 0.22;
-    lfo.connect(lfoG).connect(bell.gain);
+  // ----- Alarm: electro-mechanical fire bell + graded siren, with a stairwell echo -----
+  // The bell is synthesised offline once: a steel gong (5 inharmonic modes, integer Hz so the 1 s loop
+  // is seamless) struck by a hammer at ~18 Hz with jittered force; modes ring across strikes like a real bell.
+  _bellBuffer() {
+    if (this.bellBuf) return this.bellBuf;
+    const ctx = this.ctx, rate = ctx.sampleRate, len = rate, out = new Float32Array(len);
+    const modes = [[874, 0.34, 1], [2027, 0.2, 0.55], [3712, 0.13, 0.34], [5791, 0.085, 0.2], [8190, 0.055, 0.1]];
+    const strikes = [];
+    for (let k = 0; k < 18; k++) strikes.push({ i: Math.max(0, Math.floor((k / 18) * len + (Math.random() - 0.5) * rate * 0.004)), a: 0.78 + Math.random() * 0.22 });
+    for (const [f, tau, amp] of modes) {
+      const w = (2 * Math.PI * f) / rate, r = Math.exp(-1 / (tau * rate)), cr = r * Math.cos(w), sr = r * Math.sin(w);
+      let re = 0, im = 0;
+      for (let pass = 0; pass < 2; pass++) {           // pass 0 settles the ring so the loop starts in steady state
+        let si = 0;
+        for (let i = 0; i < len; i++) {
+          if (si < strikes.length && strikes[si].i === i) { re += amp * strikes[si].a; si++; }
+          const nr = re * cr - im * sr; im = re * sr + im * cr; re = nr;
+          if (pass) out[i] += im;
+        }
+      }
+    }
+    // Hammer tick on every strike (short bright noise burst).
+    for (const st of strikes) for (let j = 0; j < 90; j++) { const i = st.i + j; if (i >= 0 && i < len) out[i] += (Math.random() * 2 - 1) * 0.35 * st.a * Math.exp(-j / 14); }
+    let peak = 0; for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(out[i]));
+    const buf = ctx.createBuffer(1, len, rate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (out[i] / peak) * 0.9;
+    this.bellBuf = buf;
+    return buf;
+  }
+  // Output stage shared by the alarm loop and one-shot rings: dry + feedback echo (darkening repeats) -> sfx bus (hall reverb).
+  _alarmOut(level) {
+    const ctx = this.ctx;
     const out = ctx.createGain(); out.gain.value = 0.0001;
-    out.gain.exponentialRampToValueAtTime(0.55, t0 + 0.05);
-    const oscs = [1, 2.76, 5.4, 8.93].map((r, i) => {
-      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = 820 * r;
-      const g = ctx.createGain(); g.gain.value = [0.6, 0.35, 0.2, 0.1][i];
-      o.connect(g).connect(bell); o.start(); return o;
-    });
-    bell.connect(out);
-    // two-tone horn
-    const horn = ctx.createOscillator(); horn.type = 'sawtooth';
-    const hf = ctx.createBiquadFilter(); hf.type = 'lowpass'; hf.frequency.value = 1400;
-    const hg = ctx.createGain(); hg.gain.value = 0.12;
-    for (let i = 0; i < 40; i++) horn.frequency.setValueAtTime(i % 2 ? 554 : 440, t0 + i * 0.5);
-    horn.connect(hf).connect(hg).connect(out);
-    out.connect(this.sfx);
-    lfo.start(); horn.start();
-    this.loops.alarm = { stop: () => { const t = this.t; out.gain.setTargetAtTime(0.0001, t, 0.15); setTimeout(() => { [...oscs, lfo, horn].forEach((o) => { try { o.stop(); } catch (e) {} }); out.disconnect(); }, 900); } };
+    const dl = ctx.createDelay(1.2); dl.delayTime.value = 0.29;
+    const fb = ctx.createGain(); fb.gain.value = 0.36;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2300;
+    const wet = ctx.createGain(); wet.gain.value = 0.3;
+    const pan = ctx.createStereoPanner(); pan.pan.value = 0.18;
+    out.connect(pan).connect(this.sfx);
+    out.connect(dl); dl.connect(lp).connect(fb).connect(dl); lp.connect(wet).connect(this.sfx);
+    return { out, nodes: [out, dl, fb, lp, wet, pan], level };
+  }
+  alarmStart(level = 1) {
+    if (!this.ctx) return;
+    if (this.loops.alarm) { this.alarmLevel(level); return; }
+    const ctx = this.ctx, t0 = this.t;
+    const A = this._alarmOut(level);
+    // Bell: swells in over ~1 s (graded), slightly saturated like a real loud bell.
+    const bell = ctx.createBufferSource(); bell.buffer = this._bellBuffer(); bell.loop = true;
+    const bg = ctx.createGain(); bg.gain.value = 0.0001; bg.gain.setTargetAtTime(0.42, t0, 0.35);
+    const sat = ctx.createWaveShaper(); sat.curve = this.curve; sat.oversample = '2x';
+    const pre = ctx.createGain(); pre.gain.value = 0.35;
+    bell.connect(pre).connect(sat).connect(bg).connect(A.out);
+    // Siren: slow wail through a horn formant, enters after the bell and keeps rising (graded).
+    const sir = ctx.createOscillator(); sir.type = 'sawtooth'; sir.frequency.value = 760;
+    const lfo = ctx.createOscillator(); lfo.type = 'triangle'; lfo.frequency.value = level > 1 ? 0.62 : 0.36;
+    const lg = ctx.createGain(); lg.gain.value = 280; lfo.connect(lg).connect(sir.frequency);
+    const hf = ctx.createBiquadFilter(); hf.type = 'bandpass'; hf.frequency.value = 1350; hf.Q.value = 0.9;
+    const hl = ctx.createBiquadFilter(); hl.type = 'lowpass'; hl.frequency.value = 3600;
+    const sg = ctx.createGain(); sg.gain.value = 0.0001;
+    sg.gain.setValueAtTime(0.0001, t0 + 1.2); sg.gain.exponentialRampToValueAtTime(level > 1 ? 0.2 : 0.12, t0 + 5);
+    sir.connect(hf).connect(hl).connect(sg).connect(A.out);
+    A.out.gain.setTargetAtTime(level > 1 ? 0.62 : 0.5, t0, 0.2);
+    bell.start(t0); sir.start(t0); lfo.start(t0);
+    this.loops.alarm = {
+      A, bg,
+      stop: () => {
+        const t = this.t;
+        bg.gain.setTargetAtTime(0.0001, t, 0.05);   // hammer stops; the gong and the echo ring out
+        sg.gain.setTargetAtTime(0.0001, t, 0.25);
+        A.out.gain.setTargetAtTime(0.0001, t + 0.4, 0.3);
+        setTimeout(() => { [bell, sir, lfo].forEach((o) => { try { o.stop(); } catch (e) { /* stopped */ } }); A.nodes.forEach((n) => n.disconnect()); }, 2600);
+      },
+    };
+  }
+  alarmLevel(k) {
+    const L = this.loops.alarm;
+    if (!L || Math.abs(k - (L.k ?? -1)) < 0.05) return; // called per frame: only reschedule on a real change
+    L.k = k;
+    L.A.out.gain.setTargetAtTime(0.32 + 0.3 * Math.min(1, k), this.t, 0.4);
   }
   alarmStop() { this.loops.alarm?.stop(); this.loops.alarm = null; }
+  // One-shot ring (doors in the final hall, danger stings): a few hammer strikes that ring out with the echo.
+  alarmRing(dur = 1.3) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t, A = this._alarmOut(1);
+    const src = ctx.createBufferSource(); src.buffer = this._bellBuffer(); src.loop = true;
+    const g = ctx.createGain(); g.gain.value = 0.38;
+    src.connect(g).connect(A.out);
+    A.out.gain.setTargetAtTime(0.45, t0, 0.04);
+    g.gain.setTargetAtTime(0.0001, t0 + dur, 0.05);
+    A.out.gain.setTargetAtTime(0.0001, t0 + dur + 0.6, 0.3);
+    src.start(t0, Math.random() * 0.5); src.stop(t0 + dur + 2.2);
+    setTimeout(() => A.nodes.forEach((n) => n.disconnect()), (dur + 2.6) * 1000);
+  }
 
   doorOpen() {
     this._tone(55, 2.2, { type: 'sawtooth', gain: 0.18, slideTo: 90, attack: 0.2 });
@@ -434,19 +505,6 @@ export class Audio {
     this._noise(0.6, { type: 'bandpass', freq: 400, q: 1.2, gain: 0.45, attack: 0.03, decay: 0.6, sweepTo: 3200 });
     this._tone(120, 0.4, { type: 'triangle', gain: 0.2, slideTo: 380 });
   }
-  web() {
-    for (let i = 0; i < 6; i++) this._noise(0.12, { type: 'bandpass', freq: 600 + i * 150, q: 6, gain: 0.25, when: i * 0.05, sweepTo: 300 });
-    this._tone(900, 0.5, { type: 'sine', gain: 0.1, slideTo: 2400, when: 0.05 });
-  }
-  sting() {
-    this._tone(2400, 0.08, { type: 'square', gain: 0.2, slideTo: 600 });
-    this._noise(0.4, { type: 'highpass', freq: 2500, gain: 0.3, decay: 0.4, when: 0.03 });
-    for (let i = 0; i < 10; i++) this._tone(3000 + Math.random() * 2000, 0.03, { type: 'square', gain: 0.06, when: 0.05 + i * 0.03 });
-  }
-  cloud() {
-    this._noise(1.6, { type: 'bandpass', freq: 2500, q: 0.5, gain: 0.35, attack: 0.05, decay: 1.6, sweepTo: 600 });
-    this._noise(0.9, { type: 'lowpass', freq: 400, gain: 0.25, attack: 0.1, decay: 0.9 });
-  }
   shield() {
     this.metalHit(0, 0.7);
     this._noise(0.5, { type: 'highpass', freq: 1800, gain: 0.4, decay: 0.5 });
@@ -462,5 +520,187 @@ export class Audio {
     this._noise(0.08, { type: 'lowpass', freq: 700, gain: 0.18, when: 0.22, out: this.ui });
   }
   power() { [392, 523, 659, 784, 1046].forEach((f, i) => this._tone(f, 0.3, { out: this.ui, gain: 0.14, type: 'triangle', when: i * 0.06 })); }
+  // ----- Tools: dissection knife -----
+  knifeDraw() { // blade sliding out of a leather sheath, then a faint steel ring
+    this._noise(0.32, { type: 'bandpass', freq: 1800, q: 2.5, gain: 0.16, attack: 0.04, decay: 0.32, sweepTo: 6200 });
+    [3150, 4720, 6930].forEach((f, i) => this._tone(f, 0.9 - i * 0.2, { gain: 0.035 - i * 0.008, when: 0.3, type: 'sine' }));
+  }
+  swish(pan = 0.15) { // air cut by the blade
+    this._noise(0.2, { type: 'bandpass', freq: 700, q: 1.4, gain: 0.2, attack: 0.05, decay: 0.2, sweepTo: 2600, pan });
+    this._noise(0.12, { type: 'highpass', freq: 3800, gain: 0.05, attack: 0.03, decay: 0.12, when: 0.04, pan });
+  }
+  cut() { // scalpel through cuticle: a crisp crack, a wet tear and a soft scrape
+    this._noise(0.03, { type: 'bandpass', freq: 2600, q: 3, gain: 0.3, decay: 0.03 });
+    this._noise(0.22, { type: 'bandpass', freq: 900, q: 0.9, gain: 0.16, attack: 0.02, decay: 0.22, when: 0.03, sweepTo: 420 });
+    for (let i = 0; i < 5; i++) this._noise(0.012, { type: 'highpass', freq: 3000 + Math.random() * 2500, gain: 0.06, decay: 0.012, when: 0.05 + i * 0.03 });
+    this._noise(0.3, { type: 'bandpass', freq: 4800, q: 4, gain: 0.07, attack: 0.05, decay: 0.3, when: 0.18, sweepTo: 2600 });
+  }
+  stab(weak = true) { // blade into the monster: weak membrane (wet, deep) or armour (dry crack)
+    this._noise(0.05, { type: 'bandpass', freq: weak ? 1500 : 2800, q: 2, gain: 0.45, decay: 0.05 });
+    this._tone(weak ? 120 : 220, 0.16, { gain: 0.3, slideTo: 60, type: 'triangle' });
+    if (weak) this._noise(0.28, { type: 'lowpass', freq: 700, gain: 0.25, attack: 0.02, decay: 0.28, when: 0.03, sweepTo: 240 });
+  }
+  hitShell() { // glancing blow off thick chitin
+    [2310, 3720, 5180].forEach((f, i) => this._tone(f, 0.18 - i * 0.04, { gain: 0.08 - i * 0.02, type: 'sine' }));
+    this._noise(0.06, { type: 'highpass', freq: 2500, gain: 0.18, decay: 0.06 });
+  }
+  parry() { // blade meets claw at the right moment: bright clang + ring + shower of sparks
+    this.metalHit(0, 0.55);
+    [1760, 2640, 3960].forEach((f, i) => this._tone(f, 1.0 - i * 0.2, { gain: 0.07, when: 0.01 + i * 0.01, type: 'triangle' }));
+    for (let i = 0; i < 9; i++) this._noise(0.015, { type: 'highpass', freq: 5000 + Math.random() * 3000, gain: 0.08, decay: 0.015, when: 0.03 + Math.random() * 0.25, pan: (Math.random() - 0.5) * 0.8 });
+  }
+
+  // ----- Tools: grappling hook -----
+  hookFire() { // pneumatic launcher: compressed-air thump + trigger click
+    this._tone(1900, 0.02, { type: 'square', gain: 0.08 });
+    this._noise(0.25, { type: 'lowpass', freq: 900, gain: 0.5, attack: 0.004, decay: 0.25, sweepTo: 200 });
+    this._tone(95, 0.22, { gain: 0.35, slideTo: 42 });
+  }
+  hookFly(t = 0.3) { // cable paying out of the spool
+    this._noise(t + 0.05, { type: 'bandpass', freq: 3200, q: 1.6, gain: 0.1, attack: 0.01, decay: t + 0.05, sweepTo: 1300 });
+    for (let i = 0, n = Math.max(3, Math.floor(t * 40)); i < n; i++) this._noise(0.008, { type: 'bandpass', freq: 2200, q: 5, gain: 0.04, decay: 0.008, when: (i / n) * t });
+  }
+  hookLatch() { // claws biting the steel ring
+    this.metalHit(0, 0.3);
+    this._noise(0.04, { type: 'bandpass', freq: 3600, q: 3, gain: 0.25, decay: 0.04, when: 0.02 });
+  }
+  reel(t = 1) { // geared motor winding the cable in, ratchet clicks slowing as it lands
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(130, t0); o.frequency.exponentialRampToValueAtTime(260, t0 + t * 0.4); o.frequency.exponentialRampToValueAtTime(170, t0 + t);
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 1.1;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.09, t0 + 0.08); g.gain.setValueAtTime(0.09, t0 + t - 0.1); g.gain.exponentialRampToValueAtTime(0.0001, t0 + t + 0.05);
+    o.connect(f).connect(g).connect(this.sfx); o.start(t0); o.stop(t0 + t + 0.1);
+    for (let i = 0, n = Math.floor(t * 26); i < n; i++) this._noise(0.01, { type: 'bandpass', freq: 2800, q: 4, gain: 0.05, decay: 0.01, when: (i / n) * t });
+    this._noise(t, { type: 'bandpass', freq: 600, q: 0.6, gain: 0.06, attack: 0.2, decay: t }); // rushing air
+  }
+  land() { // feet hit the floor, knees take it, coat rustles
+    this._tone(68, 0.3, { gain: 0.45, slideTo: 36 });
+    this._noise(0.2, { type: 'lowpass', freq: 500, gain: 0.45, decay: 0.2 });
+    this._noise(0.35, { type: 'bandpass', freq: 1400, q: 0.6, gain: 0.07, attack: 0.03, decay: 0.35, when: 0.05 });
+  }
+
+  // ----- Key, PC, phone -----
+  keyAppear() { // brass mechanism + glass bell lifting + a warm chime
+    for (let i = 0; i < 6; i++) this._noise(0.02, { type: 'bandpass', freq: 1800 + i * 160, q: 6, gain: 0.08, decay: 0.02, when: i * 0.11 });
+    this._noise(1.4, { type: 'bandpass', freq: 5200, q: 6, gain: 0.03, attack: 0.5, decay: 1.4, when: 0.6 });
+    [523, 784, 1046, 1568].forEach((f, i) => this._tone(f, 1.6, { gain: 0.07, when: 0.9 + i * 0.12, type: 'sine' }));
+  }
+  keyPickup() { [1320, 1980, 2970].forEach((f, i) => this._tone(f, 0.35, { gain: 0.08, when: i * 0.05, type: 'triangle' })); this._noise(0.05, { type: 'highpass', freq: 4500, gain: 0.1, decay: 0.05 }); }
+  pcOn() { // fan spin-up, relay click and the system chime
+    this._noise(1.0, { type: 'bandpass', freq: 400, q: 0.7, gain: 0.05, attack: 0.5, decay: 1.0, sweepTo: 900, out: this.ui });
+    this._tone(2200, 0.02, { type: 'square', gain: 0.05, out: this.ui });
+    [659, 988, 1319].forEach((f, i) => this._tone(f, 0.4, { gain: 0.07, when: 0.25 + i * 0.09, type: 'sine', out: this.ui }));
+  }
+  keyClick() { this._noise(0.018, { type: 'bandpass', freq: 3200, q: 2, gain: 0.12, decay: 0.018, out: this.ui }); this._tone(180, 0.03, { gain: 0.05, out: this.ui }); }
+  message() { this._tone(1175, 0.09, { gain: 0.1, type: 'sine', out: this.ui }); this._tone(1568, 0.14, { gain: 0.09, type: 'sine', when: 0.11, out: this.ui }); }
+
+  // ----- The teacher -----
+  // Speech under the subtitles: an old man's voice (jittered glottal buzz + breath through moving formants,
+  // syllables at a natural rate). It carries tone and rhythm, not words.
+  voice(dur = 2, urgent = false) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t;
+    const f0 = urgent ? 150 : 112;
+    const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t0);
+    const jit = ctx.createOscillator(); jit.frequency.value = 5.3; const jg = ctx.createGain(); jg.gain.value = f0 * 0.035; jit.connect(jg).connect(o.frequency);
+    const n = ctx.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true;
+    const ng = ctx.createGain(); ng.gain.value = 0.25;
+    const src = ctx.createGain(); o.connect(src); n.connect(ng).connect(src);
+    const F1 = ctx.createBiquadFilter(); F1.type = 'bandpass'; F1.Q.value = 6;
+    const F2 = ctx.createBiquadFilter(); F2.type = 'bandpass'; F2.Q.value = 9;
+    const g1 = ctx.createGain(); g1.gain.value = 1; const g2 = ctx.createGain(); g2.gain.value = 0.55;
+    const env = ctx.createGain(); env.gain.value = 0.0001;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3000;
+    src.connect(F1).connect(g1).connect(env); src.connect(F2).connect(g2).connect(env);
+    env.connect(lp).connect(this.sfx);
+    const V = [[730, 1090], [270, 2290], [570, 840], [440, 1020], [300, 870], [660, 1700], [490, 1350]];
+    let t = t0; const end = t0 + dur;
+    while (t < end) {
+      const syl = 0.13 + Math.random() * 0.12, v = V[Math.floor(Math.random() * V.length)];
+      F1.frequency.setTargetAtTime(v[0], t, 0.025); F2.frequency.setTargetAtTime(v[1], t, 0.03);
+      const pk = (urgent ? 0.5 : 0.36) * (0.6 + Math.random() * 0.4);
+      env.gain.setTargetAtTime(pk, t, 0.02); env.gain.setTargetAtTime(0.02, t + syl * 0.7, 0.03);
+      o.frequency.setTargetAtTime(f0 * (0.9 + Math.random() * 0.22), t, 0.05);
+      t += syl + (Math.random() < 0.16 ? 0.16 + Math.random() * 0.12 : 0.02); // pauses between words
+    }
+    env.gain.setTargetAtTime(0.0001, end, 0.05);
+    o.start(t0); jit.start(t0); n.start(t0, Math.random()); [o, jit, n].forEach((x) => x.stop(end + 0.4));
+  }
+  bodyFall() { // body hits the floor, the cane clatters and bounces
+    this._tone(58, 0.4, { gain: 0.6, slideTo: 32 });
+    this._noise(0.3, { type: 'lowpass', freq: 420, gain: 0.55, decay: 0.3 });
+    [0.18, 0.34, 0.45, 0.52].forEach((w, i) => this._noise(0.03, { type: 'bandpass', freq: 1500 - i * 120, q: 4, gain: 0.2 - i * 0.04, decay: 0.03, when: w }));
+  }
+  beamCrash() { // a steel beam dropping from the roof
+    this._tone(36, 2.2, { gain: 0.8, slideTo: 24, attack: 0.01 });
+    this._noise(2.4, { type: 'lowpass', freq: 380, gain: 0.95, attack: 0.01, decay: 2.4, sweepTo: 70 });
+    [190, 433, 761, 1240, 1990].forEach((f, i) => this._tone(f, 2.6 - i * 0.35, { gain: 0.28 - i * 0.04, type: 'sine' }));
+    for (let i = 0; i < 16; i++) this._noise(0.25, { type: 'bandpass', freq: 600 + Math.random() * 2600, q: 1.2, gain: 0.3, when: 0.05 + Math.random() * 1.4, pan: (Math.random() - 0.5) * 1.4 });
+  }
+  // The whole building giving way: long sub rumble, cascading crashes, shattering glass.
+  bigCollapse(dur = 9) {
+    this._noise(dur, { type: 'lowpass', freq: 220, q: 0.7, gain: 0.9, attack: 0.3, decay: dur, sweepTo: 60 });
+    this._tone(31, dur, { gain: 0.55, slideTo: 22, attack: 0.4 });
+    for (let k = 0; k < 7; k++) { const w = 0.3 + k * (dur / 8) + Math.random() * 0.4; this.collapseAt(w, 0.6 + Math.random() * 0.4); }
+    for (let i = 0; i < 14; i++) this._noise(0.4 + Math.random() * 0.5, { type: 'highpass', freq: 3500 + Math.random() * 3000, gain: 0.06 + Math.random() * 0.06, when: Math.random() * dur * 0.8, pan: (Math.random() - 0.5) * 1.6 });
+  }
+  collapseAt(when = 0, k = 1) {
+    this._noise(1.6, { type: 'lowpass', freq: 500, gain: 0.7 * k, attack: 0.02, decay: 1.6, when, sweepTo: 90 });
+    for (let i = 0; i < 8; i++) this._noise(0.2 + Math.random() * 0.3, { type: 'bandpass', freq: 400 + Math.random() * 2400, q: 1.2, gain: (0.2 + Math.random() * 0.3) * k, when: when + Math.random() * 0.9, pan: (Math.random() - 0.5) * 1.6 });
+  }
+
+  // ----- Monster: approach cues and the fight -----
+  crack(pan = 0) { // masonry splitting from the inside
+    for (let i = 0; i < 7; i++) this._noise(0.05, { type: 'bandpass', freq: 900 + Math.random() * 1800, q: 2, gain: 0.25, decay: 0.05, when: i * 0.07 + Math.random() * 0.05, pan });
+    this._noise(0.9, { type: 'lowpass', freq: 260, gain: 0.35, attack: 0.1, decay: 0.9, pan });
+  }
+  rumble(k = 0.5, dur = 1.4) { // felt more than heard: sub-bass tremor
+    this._noise(dur, { type: 'lowpass', freq: 90, q: 1, gain: 0.25 + 0.5 * k, attack: dur * 0.35, decay: dur, out: this.amb });
+    this._tone(34 + Math.random() * 6, dur, { gain: 0.15 + 0.25 * k, attack: dur * 0.4, out: this.amb });
+  }
+  lightBuzz(k = 0.5) { // failing light: mains buzz + crackle
+    this._tone(100, 0.18, { type: 'square', gain: 0.02 * k, out: this.amb });
+    for (let i = 0; i < 4; i++) this._noise(0.01, { type: 'highpass', freq: 4000, gain: 0.05 * k, decay: 0.01, when: Math.random() * 0.15, out: this.amb });
+  }
+  distant(pan = 0) { // far away in the building: a heavy thud and a long groan through the walls
+    this._noise(1.2, { type: 'lowpass', freq: 180, gain: 0.25, attack: 0.02, decay: 1.2, pan, out: this.amb });
+    this._tone(44, 2.6, { type: 'sawtooth', gain: 0.03, slideTo: 30, attack: 0.6, pan, out: this.amb });
+  }
+  windup(pan = 0) { // rearing up: plates grinding, a rising hiss and rattling mandibles
+    this._noise(0.9, { type: 'bandpass', freq: 2400, q: 0.8, gain: 0.22, attack: 0.5, decay: 0.9, sweepTo: 5200, pan });
+    for (let i = 0; i < 16; i++) this._noise(0.015, { type: 'bandpass', freq: 2500 + Math.random() * 1500, q: 5, gain: 0.18, decay: 0.015, when: 0.1 + i * 0.045, pan });
+    this._tone(70, 0.9, { type: 'sawtooth', gain: 0.08, slideTo: 110, attack: 0.3, pan });
+  }
+  senseThrum(k = 1, pan = 0) { // vibration felt through the floor (the sensing ability)
+    this._tone(38, 0.5, { gain: 0.35 * k, attack: 0.02, out: this.ui, pan });
+    this._tone(76, 0.3, { gain: 0.12 * k, attack: 0.02, when: 0.06, out: this.ui, pan });
+  }
+  bite() { // jaws snapping shut
+    this._noise(0.04, { type: 'bandpass', freq: 1900, q: 2, gain: 0.5, decay: 0.04 });
+    this._noise(0.18, { type: 'lowpass', freq: 600, gain: 0.4, decay: 0.18, when: 0.02 });
+  }
+  hurt() { this._noise(0.2, { type: 'lowpass', freq: 800, gain: 0.35, decay: 0.2, out: this.ui }); this._tone(140, 0.25, { gain: 0.18, slideTo: 70, out: this.ui }); }
+  monsterHurt(k = 1) { // shriek: distorted saws through a formant sweeping up
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t, dur = 0.55;
+    const sh = ctx.createWaveShaper(); sh.curve = this.curve;
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 4;
+    f.frequency.setValueAtTime(900, t0); f.frequency.exponentialRampToValueAtTime(2600, t0 + 0.12); f.frequency.exponentialRampToValueAtTime(700, t0 + dur);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.35 * k, t0 + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    [180, 187, 271].forEach((fr) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(fr, t0); o.frequency.exponentialRampToValueAtTime(fr * 1.6, t0 + 0.1); o.frequency.exponentialRampToValueAtTime(fr * 0.7, t0 + dur); o.connect(sh); o.start(t0); o.stop(t0 + dur); });
+    sh.connect(f).connect(g).connect(this.sfx);
+  }
+  monsterDie() { // long falling death roar, a gurgle and the body crashing down
+    this.roar(1);
+    this.monsterHurt(1.2);
+    setTimeout(() => this.roar(0.7), 700);
+    this._noise(1.6, { type: 'bandpass', freq: 400, q: 2, gain: 0.25, attack: 0.3, decay: 1.6, when: 1.2, sweepTo: 120 });
+    this._tone(48, 1.2, { gain: 0.6, slideTo: 26, when: 2.2 });
+    this._noise(0.8, { type: 'lowpass', freq: 500, gain: 0.7, decay: 0.8, when: 2.2 });
+  }
+  // Slow motion: everything muffles (master low-pass) and comes back.
+  slowmo(on) { if (this.duck) this.duck.frequency.setTargetAtTime(on ? 650 : 20000, this.t, on ? 0.08 : 0.5); }
   ready() { this._tone(1175, 0.12, { out: this.ui, gain: 0.06, type: 'sine' }); this._tone(1568, 0.16, { out: this.ui, gain: 0.05, type: 'sine', when: 0.07 }); }
 }

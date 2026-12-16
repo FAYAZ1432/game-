@@ -278,7 +278,9 @@ export function buildNightEnv(renderer) {
 export function buildGalleryEnv(renderer) {
   const sc = new THREE.Scene();
   const K = ATMOS.GALLERY_ENV_GAIN;
-  const W = ROOM.W / 2, D = ROOM.D / 2, Y0 = -PLAYER.EYE, Y1 = ROOM.H - PLAYER.EYE;
+  // Calibrated on the original 14 x 18 x 6 m hall: kept fixed so reflections keep their tuned brightness.
+  const R = { W: 14, D: 18, H: 6 };
+  const W = R.W / 2, D = R.D / 2, Y0 = -PLAYER.EYE, Y1 = R.H - PLAYER.EYE;
   const mats = [], geos = [];
   const mat = (opts) => { const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, ...opts }); mats.push(m); return m; };
   const flat = (r, g, b) => mat({ color: new THREE.Color(r * K, g * K, b * K) });
@@ -320,21 +322,21 @@ export function buildGalleryEnv(renderer) {
     const t = (v - WASH) / (1 - WASH);
     return [lin(0.02, 0.16, t * t), lin(0.03, 0.12, t * t), lin(0.027, 0.08, t * t)];
   };
-  add(quad(ROOM.D, HW, 1, 16, wall), -W, (Y0 + Y1) / 2, 0, 0, Math.PI / 2);
-  add(quad(ROOM.D, HW, 1, 16, wall), W, (Y0 + Y1) / 2, 0, 0, -Math.PI / 2);
+  add(quad(R.D, HW, 1, 16, wall), -W, (Y0 + Y1) / 2, 0, 0, Math.PI / 2);
+  add(quad(R.D, HW, 1, 16, wall), W, (Y0 + Y1) / 2, 0, 0, -Math.PI / 2);
   // End walls (same finish, door surround lit by the door spot).
-  add(quad(ROOM.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, -D);
-  add(quad(ROOM.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, D, 0, Math.PI);
+  add(quad(R.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, -D);
+  add(quad(R.W, HW, 1, 16, wall), 0, (Y0 + Y1) / 2, D, 0, Math.PI);
   // Floor: polished black marble; ceiling: dark coffers with the cove wash along both long edges.
-  add(quad(ROOM.W, ROOM.D, 1, 1, () => [0.011, 0.011, 0.012]), 0, Y0, 0, -Math.PI / 2);
-  add(quad(ROOM.W, ROOM.D, 24, 1, (u) => {
-    const e = Math.max(0, 1 - Math.min(u, 1 - u) * ROOM.W / 2.2), t = e * e * e;
+  add(quad(R.W, R.D, 1, 1, () => [0.011, 0.011, 0.012]), 0, Y0, 0, -Math.PI / 2);
+  add(quad(R.W, R.D, 24, 1, (u) => {
+    const e = Math.max(0, 1 - Math.min(u, 1 - u) * R.W / 2.2), t = e * e * e;
     return [lin(0.016, 0.14, t), lin(0.015, 0.1, t), lin(0.014, 0.065, t)];
   }), 0, Y1, 0, Math.PI / 2);
   // Cove lines (a touch less saturated than the real strip so the ambient stays near-neutral).
   const cove = flat(1.4, 1.0, 0.6);
-  for (const sx of [-1, 1]) slab(cove, 0.04, 0.05, ROOM.D, sx * (W - 0.12), Y1 - 0.285, 0);
-  for (const sz of [-1, 1]) slab(cove, ROOM.W, 0.05, 0.04, 0, Y1 - 0.285, sz * (D - 0.12));
+  for (const sx of [-1, 1]) slab(cove, 0.04, 0.05, R.D, sx * (W - 0.12), Y1 - 0.285, 0);
+  for (const sz of [-1, 1]) slab(cove, R.W, 0.05, 0.04, 0, Y1 - 0.285, sz * (D - 0.12));
   // Pools of light the exhibit spots throw on the floor around the plinths. The spot lenses
   // themselves are left out: a point emitter baked at infinity would mirror at the wrong place.
   for (const sx of [-1, 1]) for (const z of [-5.8, 2.2]) add(pool(1.5, [0.2, 0.17, 0.13]), sx * 4.4, Y0 + 0.01, z, -Math.PI / 2);

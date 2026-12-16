@@ -1,14 +1,25 @@
 // Global tuning constants shared by every module (single source of truth).
 
+// Each of the 10 sections: a stair hall coming down from the previous upper floor, a tall corridor
+// with four ground-floor side rooms (exhibits, explanations, a PC), the key pedestal, and at the far end
+// an upper floor (mezzanine) reached only with the grappling hook, holding the door and the quiz board.
 export const ROOM = {
   W: 14,          // width  (x: -W/2 .. W/2)
-  D: 18,          // depth  (room i spans z: -i*D .. -(i+1)*D)
-  H: 6,           // ceiling height
-  WALL: 0.3,      // wall thickness (each room owns half on shared walls)
+  D: 25,          // depth  (section i spans z: -i*D .. -(i+1)*D)
+  H: 9.0,         // nave ceiling height
+  WALL: 0.3,      // wall thickness (each section owns half on shared walls)
   DOOR_W: 2.6,
   DOOR_H: 3.4,
   COUNT: 10,
+  UP: 4.2,        // upper floor (mezzanine) level: the door, quiz board and upper PC
+  ST: 6.4,        // stair hall depth: 1.2 m landing at UP + a flight down to the corridor
+  CW: 5.2,        // corridor width
+  HS: 4.0,        // side-room ceiling height
+  MZ: 19.0,       // distance into the section of the mezzanine front wall
 };
+
+// Final hall (after section 10): the fight with the giant arthropod. Exit door leads to the street.
+export const ARENA = { D: 34, W: 28, H: 12 };
 
 export const PLAYER = {
   RADIUS: 0.35,
@@ -19,6 +30,7 @@ export const PLAYER = {
   FOV: 70,
   FOV_RUN: 78,
   REACH: 3.6,     // interaction ray length (m)
+  HP: 100,        // health during the final fight
   BACK_RUN: 0.9,  // sprint speed factor when running backwards (look-back escape)
   STAMINA: 6.5,   // seconds of sprint at full bar (grows with passive abilities)
   STAMINA_REGEN: 0.85,
@@ -42,7 +54,7 @@ export const MONSTER = {
 };
 
 export const DOOR = {
-  OPEN_TIME: 4.0,     // vault door slide duration (s) - jams open slowly while the monster comes
+  OPEN_TIME: 4.4,     // vault door slide duration (s) - jams open slowly while the monster comes
   SEAL_TIME: 0.35,    // shutter slam duration (s)
 };
 
@@ -76,17 +88,45 @@ export const ATMOS = {
 // Opening approach (outside the entrance, +Z side of room 0).
 export const APPROACH = { START_Z: 40, MONSTER_Z: 60 };
 
-// Abilities are permanent once gained: actives (1-4) and the shell recharge after use instead of being
-// consumed. Each extra source of the same ability levels it up: shorter cooldown, stronger effect.
+// Grappling hook: fired with the left mouse button at an anchor ring (upper floor, arena columns).
+export const HOOK = {
+  RANGE: 18,        // max distance to an anchor (m)
+  SPEED: 46,        // grapple head flight speed (m/s)
+  PULL: 11,         // reel-in speed (m/s along the path)
+  MIN_T: 0.75, MAX_T: 1.7,
+};
+
+// Dissection knife: also the melee weapon (slash, parry).
+export const KNIFE = {
+  RANGE: 2.9,       // reach of a slash (m)
+  CD: 0.42,         // time between slashes (s)
+  ARC: 0.62,        // half-angle of the slash cone (rad)
+  PARRY_STUN: 1.0,  // corridor chase: a well-timed slash stuns the monster (s)
+  PARRY_CD: 3.5,
+};
+
+// Final fight tuning.
+export const FIGHT = {
+  HP: 100,          // monster health
+  HIT: 8,           // knife damage (x seam / stun / ability multipliers)
+  BITE: 34,         // lunge damage to the player
+  REGEN: 4,         // player HP/s after REGEN_DELAY without damage
+  REGEN_DELAY: 5,
+  LUNGE_SPEED: 12, LUNGE_TIME: 0.55, WINDUP: 1.05, RECOVER: 1.25,
+  PARRY_WINDOW: 0.34, PARRY_STUN: 1.8,
+};
+
+// Scientific abilities: earned silently by dissection, hidden until the final fight, where they all
+// activate at once. Extra sources of the same ability raise its level (stronger / faster recharge).
 export const POWERS = {
-  WEB_TIME: 4.5, WEB_SLOW: 0.3,
-  STING_TIME: 3.0,
-  CLOUD_TIME: 3.5,
-  SHELL_STUN: 2.5,
-  CD: { dash: 9, web: 13, sting: 15, cloud: 12, shell: 20 },  // seconds at level 1
-  CD_LEVEL: 0.82,   // cooldown multiplier per extra level
-  CD_MIN: 0.45,     // cooldown never drops below 45 % of the base
-  EFFECT_LEVEL: 0.15, // +15 % duration/strength per extra level
+  CD: { shell: 14, dash: 3.2 },  // recharge at level 1 (s)
+  CD_LEVEL: 0.82,   // recharge multiplier per extra level
+  CD_MIN: 0.45,
+  DASH_TIME: 0.42,
+  GRIP_KNOCK: 0.4,  // knockback / shake multiplier with the stability ability
+  TOUGH_DMG: 0.65,  // damage multiplier with shock tolerance
+  EYE_DMG: 1.5,     // weak-point damage multiplier
+  SENSE_LEAD: 0.55, // early warning before a lunge (s)
 };
 
 export const STORAGE_KEY = 'arthropod-gallery-settings-v1';

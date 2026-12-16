@@ -26,6 +26,7 @@ export class FX {
     scene.add(this.dust);
     this.d = [];
     this.collapseZones = [];
+    this.groundAt = null; // floor height hook (stairs, upper floors), set by main
   }
 
   // Rock rain inside an XZ rectangle, from height y.
@@ -43,7 +44,8 @@ export class FX {
       if (dir) rock.v.addScaledVector(dir, 3 + Math.random() * 5);
       this.r.push(rock);
     }
-    this.puff(cx, y * 0.2, cz, Math.min(40, n * 2), Math.max(w, d) * 0.5);
+    const g0 = this.groundAt ? this.groundAt(cx, cz) : 0;
+    this.puff(cx, g0 + Math.max(0.2, (y - g0) * 0.2), cz, Math.min(40, n * 2), Math.max(w, d) * 0.5);
   }
 
   puff(x, y, z, n, spread = 1) {
@@ -83,8 +85,9 @@ export class FX {
         r.v.y -= 18 * dt;
         r.p.addScaledVector(r.v, dt);
         r.rot.addScaledVector(r.spin, dt);
-        if (r.p.y < r.s * 0.6) {
-          r.p.y = r.s * 0.6;
+        const gy = this.groundAt ? this.groundAt(r.p.x, r.p.z) : 0;
+        if (r.p.y < gy + r.s * 0.6) {
+          r.p.y = gy + r.s * 0.6;
           if (Math.abs(r.v.y) < 1.2) { r.rest = true; r.v.set(0, 0, 0); }
           else { r.v.y *= -0.3; r.v.x *= 0.6; r.v.z *= 0.6; r.spin.multiplyScalar(0.5); }
         }

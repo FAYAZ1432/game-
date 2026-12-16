@@ -5,10 +5,10 @@
 // final escape (back).
 // Static geometry is merged per material and repeated props are InstancedMeshes, so the whole
 // district costs ~45 draw calls. Built in local space (facade plane z = 0, street toward -z),
-// then placed (front: rotated PI at z = 0; back: at z = -COUNT * D).
+// then placed (front: rotated PI at z = 0; back: behind the final hall at z = -(COUNT * D + ARENA.D)).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ROOM } from './config.js';
+import { ROOM, ARENA } from './config.js';
 import * as M from './materials.js';
 import { SHOP_SIGNS, textTexture, prng, streetSignTexture } from './textures.js';
 import { V, taperTube, lathe, ridge, bake, disposeTree } from './geo.js';
@@ -268,7 +268,7 @@ export class Town {
     this.front = front;
     this.group = new THREE.Group();
     this.group.name = front ? 'town-front' : 'town-back';
-    this.z = front ? 0 : -ROOM.COUNT * D;
+    this.z = front ? 0 : -(ROOM.COUNT * D + ARENA.D);
     this.rand = prng(front ? 7 : 31);
     this.colliders = [];
     this.ownMats = [];

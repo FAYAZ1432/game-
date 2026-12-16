@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { V, lerp, UNIT, taperTube, lathe, bake, ball, ellipsoid, spike, mesh } from './geo.js';
 import * as M from './materials.js';
-import { MONSTER, PLAYER } from './config.js';
+import { MONSTER, PLAYER, FIGHT } from './config.js';
 import { clamp } from './util.js';
 
 export const MONSTER_LAYER = 1;
@@ -14,6 +14,8 @@ const _hip = V(), _rest = V(), _tgt = V(), _foot = V(), _ank = V(), _knee = V(),
 const _bx = V(), _by = V(), _bz = V();
 const UP = V(0, 1, 0);
 const SIDES = [-1, 1];
+// Final-hall fight states (corridor chases use emerge -> chase -> pinned).
+const FIGHT_STATES = new Set(['stalk', 'windup', 'lunge', 'recover', 'stunned', 'dying', 'dead']);
 const GAIT = {
   WAVE: 0.13,      // retrograde metachronal wave: phase lag per segment (cycles), left/right in antiphase
   FOOT_Y: 0.02,    // claw tip clearance above the ground
@@ -75,6 +77,9 @@ export class Monster {
     this.turnRate = 0; this.headYaw = 0; this.headPitch = 0; this.flail = 0; this.closeK = 0;
     this.gaitPh = 0; this.wavePh = 0; this.breathPh = 0; this.prevDesired = null;
     this.footfalls = 0;
+    // Fight: health, rear-up before a lunge, death collapse, hit flash, weak-point glow (eye ability).
+    this.hp = 0; this.maxHp = FIGHT.HP; this.rearK = 0; this.down = 0; this.hurtT = 0; this.weakGlow = 0;
+    this.orbit = 1; this.nextAttack = 2; this.windupT = FIGHT.WINDUP; this.events = [];
     // Own render layer: the camera, the flashlight and the lamp spots see it, while the moon's large
     // cached shadow map (static street only) does not have to be re-rendered every chase frame.
     this.root.traverse((o) => { if (o.isMesh) o.layers.set(MONSTER_LAYER); });
@@ -249,6 +254,9 @@ export class Monster {
     this.pinned = 0;
     this.stunT = 0; this.slowT = 0; this.confuseT = 0; this.slowK = 1;
     this.opening = false;
+    this.rearK = 0; this.down = 0; this.hurtT = 0; this.events.length = 0;
+    this.hp = this.maxHp = FIGHT.HP;
+    this.mats.shell.emissive.setRGB(0, 0, 0);
     this.turnRate = 0; this.headYaw = 0; this.headPitch = 0; this.flail = 0; this.closeK = 0;
     this.gaitPh = Math.random(); this.wavePh = Math.random() * 6; this.breathPh = 0; this.prevDesired = null;
     for (const a of this.antSt) { a.x = a.y = a.vx = a.vy = 0; }
@@ -256,11 +264,47 @@ export class Monster {
     this._pose(0);
   }
 
-  // ----- Player powers -----
-  stun(t) { this.stunT = Math.max(this.stunT, t); }
-  slow(t, k) { this.slowT = Math.max(this.slowT, t); this.slowK = k; }
-  confuse(t) { this.confuseT = Math.max(this.confuseT, t); this.confuseDir = this.heading + Math.PI + (Math.random() - 0.5) * 1.2; }
-  get disabled() { return this.stunT > 0; }
+  // ----- Player actions -----
+  stun(t) {
+    this.stunT = Math.max(this.stunT, t);
+    if (FIGHT_STATES.has(this.state) && this.state !== 'dying' && this.state !== 'dead') { this.state = 'stunned'; this.stateT = 0; }
+  }
+  get disabled() { return this.stunT > 0 || this.state === 'dying' || this.state === 'dead'; }
+  get fighting() { return FIGHT_STATES.has(this.state); }
+  get alive() { return this.state !== 'hidden' && this.state !== 'dying' && this.state !== 'dead'; }
+
+  // Final hall: circle the prey, rear up, lunge, recover. Health drops with knife hits.
+  startFight() {
+    this.hp = this.maxHp = FIGHT.HP;
+    this.state = 'stalk'; this.stateT = 0;
+    this.nextAttack = 2.2 + Math.random();
+    this.stunT = 0; this.down = 0; this.rearK = 0; this.orbit = Math.random() < 0.5 ? -1 : 1;
+  }
+  // Returns the remaining health; at 0 the monster thrashes, then dies.
+  hurt(dmg) {
+    if (!this.alive) return this.hp;
+    this.hp = Math.max(0, this.hp - dmg);
+    this.hurtT = 0.22;
+    if (this.hp <= 0) { this.state = 'dying'; this.stateT = 0; this.speed = Math.min(this.speed, 3); this.events.push('dying'); }
+    return this.hp;
+  }
+  // Knife test: nearest body part inside the slash cone. Head = armoured; body rings = soft membranes.
+  hitTest(origin, dir, range, arc) {
+    if (this.state === 'hidden' || this.state === 'dead') return null;
+    let best = null, bestScore = Infinity;
+    const test = (p, r, seg) => {
+      _t.subVectors(p, origin);
+      const d = _t.length();
+      if (d > range + r || d < 1e-4) return;
+      const ang = Math.acos(clamp(_t.dot(dir) / d, -1, 1));
+      if (ang > arc + Math.atan2(r, d)) return;
+      const score = d + ang * 2;
+      if (score < bestScore) { bestScore = score; best = { seg, weak: seg > 0, point: p.clone(), dist: d }; }
+    };
+    test(this.head.position, 0.55, 0);
+    for (let i = 1; i < this.N; i++) test(this._rp[i], this.segW[i] * 0.9, i);
+    return best;
+  }
 
   hide() {
     this.state = 'hidden';
@@ -303,36 +347,22 @@ export class Monster {
         const cap = MONSTER.MAX_SPEED * this.slowK; // webbed legs: brakes hard (not instantly) to the cap
         if (this.speed > cap) this.speed = Math.max(cap, this.speed - 16 * dt);
       }
-      let desired = this.confuseT > 0 ? this.confuseDir : Math.atan2(tpx, tpz);
-      let avoiding = false;
-      // Probe ahead; if the probe sits in an obstacle, bend the heading around it.
-      const prx = head.x + Math.sin(this.heading) * 1.6, prz = head.z + Math.cos(this.heading) * 1.6;
-      for (const c of colliders) {
-        if (c.wall) continue;
-        if (prx > c.minX - 0.6 && prx < c.maxX + 0.6 && prz > c.minZ - 0.6 && prz < c.maxZ + 0.6) {
-          const cx = (c.minX + c.maxX) / 2, cz = (c.minZ + c.maxZ) / 2;
-          const side = Math.sign((cx - head.x) * Math.cos(this.heading) - (cz - head.z) * Math.sin(this.heading)) || 1;
-          desired = this.heading + side * 1.2;
-          avoiding = true;
-          break;
-        }
-      }
-      const maxTurn = MONSTER.TURN * (dist < 4 ? 1.6 : 1);
-      let ff = 0;
-      if (!avoiding && this.prevDesired !== null && dt > 0) ff = clamp(wrap(desired - this.prevDesired) / dt, -maxTurn, maxTurn);
-      this.prevDesired = avoiding ? null : desired;
-      const want = clamp(wrap(desired - this.heading) * 7 + ff, -maxTurn, maxTurn) * (this.stunT > 0 ? 0.3 : 1);
-      this.turnRate = damp(this.turnRate, want, 14, dt);
-      this.heading += this.turnRate * dt;
+      this._steer(dt, Math.atan2(tpx, tpz), MONSTER.TURN * (dist < 4 ? 1.6 : 1) * (this.stunT > 0 ? 0.3 : 1), colliders);
+    } else if (FIGHT_STATES.has(this.state)) {
+      this._fight(dt, player, tpx, tpz, dist, colliders);
     } else if (this.state === 'pinned') {
       this.speed = Math.max(0, this.speed - 12 * dt);
       this.turnRate = damp(this.turnRate, 0, 6, dt);
     }
 
-    if (this.state !== 'pinned') {
+    if (this.state !== 'pinned' && this.state !== 'dead') {
       head.x += Math.sin(this.heading) * this.speed * dt;
       head.z += Math.cos(this.heading) * this.speed * dt;
-      if (this.state === 'chase') this._collide(head, 0.55, colliders);
+      if (this.state === 'chase' || FIGHT_STATES.has(this.state)) {
+        const hit = this._collide(head, 0.55, colliders);
+        // A lunge that slams into a column or wall leaves it dazed.
+        if (hit && this.state === 'lunge' && this.stateT > 0.12) { this.stun(1.4); this.events.push('crash'); }
+      }
     }
     // Follow-the-leader chain: pulled taut behind the head, never telescoping below 72 % spacing.
     const SP = MONSTER.SPACING, MIN = SP * 0.72;
@@ -348,14 +378,102 @@ export class Monster {
   }
 
   _collide(p, r, colliders) {
+    let hit = false;
     for (const c of colliders) {
+      if (c.soft) continue;
       const cx = Math.max(c.minX, Math.min(p.x, c.maxX)), cz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
       const dx = p.x - cx, dz = p.z - cz, d2 = dx * dx + dz * dz;
       if (d2 < r * r) {
         const d = Math.sqrt(d2) || 0.0001;
         p.x = cx + (dx / d) * r; p.z = cz + (dz / d) * r;
+        hit = true;
       }
     }
+    return hit;
+  }
+
+  // Heading control: probe ahead and bend around obstacles, then a damped turn rate (proportional +
+  // bearing feed-forward) so it arcs smoothly instead of snapping.
+  _steer(dt, desired, maxTurn, colliders, avoid = true) {
+    const head = this.segs[0];
+    let avoiding = false;
+    if (avoid) {
+      const prx = head.x + Math.sin(this.heading) * 1.6, prz = head.z + Math.cos(this.heading) * 1.6;
+      for (const c of colliders) {
+        if (c.wall || c.soft) continue;
+        if (prx > c.minX - 0.6 && prx < c.maxX + 0.6 && prz > c.minZ - 0.6 && prz < c.maxZ + 0.6) {
+          const cx = (c.minX + c.maxX) / 2, cz = (c.minZ + c.maxZ) / 2;
+          const side = Math.sign((cx - head.x) * Math.cos(this.heading) - (cz - head.z) * Math.sin(this.heading)) || 1;
+          desired = this.heading + side * 1.2;
+          avoiding = true;
+          break;
+        }
+      }
+    }
+    let ff = 0;
+    if (!avoiding && this.prevDesired !== null && dt > 0) ff = clamp(wrap(desired - this.prevDesired) / dt, -maxTurn, maxTurn);
+    this.prevDesired = avoiding ? null : desired;
+    const want = clamp(wrap(desired - this.heading) * 7 + ff, -maxTurn, maxTurn);
+    this.turnRate = damp(this.turnRate, want, 14, dt);
+    this.heading += this.turnRate * dt;
+  }
+
+  // Fight AI. stalk: circle at ~4.6 m; windup: rear up (the tell); lunge: straight charge; recover:
+  // slow and exposed; stunned (parry / crash): flails; dying: thrashes, then lies still.
+  _fight(dt, player, tpx, tpz, dist, colliders) {
+    const head = this.segs[0], bearing = Math.atan2(tpx, tpz);
+    this.stunT = Math.max(0, this.stunT - dt);
+    let target = 0;
+    switch (this.state) {
+      case 'stalk': {
+        const R = 4.6, ang = Math.atan2(-tpx, -tpz) + this.orbit * 0.6;
+        const gx = player.x + Math.sin(ang) * R, gz = player.z + Math.cos(ang) * R;
+        const dx = gx - head.x, dz = gz - head.z, dd = Math.hypot(dx, dz);
+        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 1.3, colliders);
+        target = clamp(dd * 1.3, 1.4, 4.4);
+        if (Math.random() < dt * 0.22) this.orbit *= -1;
+        this.nextAttack -= dt;
+        if ((this.nextAttack <= 0 && dist < 9) || dist < 2.3) {
+          this.state = 'windup'; this.stateT = 0;
+          this.windupT = dist < 2.3 ? 0.62 : FIGHT.WINDUP;
+          this.events.push('windup');
+        }
+        break;
+      }
+      case 'windup':
+        this._steer(dt, bearing, MONSTER.TURN * 1.8, colliders, false);
+        target = 0;
+        if (this.stateT >= this.windupT) {
+          this.state = 'lunge'; this.stateT = 0;
+          this.heading = bearing; this.turnRate = 0; this.prevDesired = null;
+          this.speed = FIGHT.LUNGE_SPEED;
+          this.events.push('lunge');
+        }
+        break;
+      case 'lunge':
+        this._steer(dt, bearing, 0.5, colliders, false); // commits to the charge: barely tracks
+        target = FIGHT.LUNGE_SPEED;
+        if (this.stateT >= FIGHT.LUNGE_TIME) { this.state = 'recover'; this.stateT = 0; }
+        break;
+      case 'recover':
+        this._steer(dt, bearing, MONSTER.TURN * 0.5, colliders);
+        target = 0.7;
+        if (this.stateT >= FIGHT.RECOVER) { this.state = 'stalk'; this.stateT = 0; this.nextAttack = 1.6 + Math.random() * 1.8; }
+        break;
+      case 'stunned':
+        this.turnRate = damp(this.turnRate, 0, 6, dt);
+        target = 0;
+        if (this.stunT <= 0) { this.state = 'recover'; this.stateT = FIGHT.RECOVER * 0.4; }
+        break;
+      case 'dying':
+        this.turnRate = damp(this.turnRate, Math.sin(this.time * 7) * 1.5, 5, dt);
+        this.heading += this.turnRate * dt;
+        target = 0;
+        if (this.stateT > 2.6) { this.state = 'dead'; this.stateT = 0; this.events.push('dead'); }
+        break;
+      default: target = 0;
+    }
+    this.speed = this.state === 'lunge' ? target : damp(this.speed, target, this.state === 'stunned' ? 8 : 4, dt);
   }
 
   // Write segment transforms + legs into the instanced meshes.
@@ -368,9 +486,13 @@ export class Monster {
   _pose(dt, player, dist = 10) {
     const N = this.N, t = this.time, spd = this.speed, SP = MONSTER.SPACING;
     const sp = clamp(spd / MONSTER.MAX_SPEED, 0, 1);
-    const agit = this.state === 'pinned' || this.stunT > 0;
+    const agit = this.state === 'pinned' || this.stunT > 0 || this.state === 'dying';
+    const st = this.state;
     this.flail = damp(this.flail, agit ? 1 : 0, 5, dt);
-    this.closeK = damp(this.closeK, this.state === 'chase' && !agit && dist < 4 ? 1 : 0, 4, dt);
+    this.closeK = damp(this.closeK, st === 'windup' || ((st === 'chase' || st === 'stalk' || st === 'recover') && !agit && dist < 4) ? 1 : 0, 4, dt);
+    this.rearK = damp(this.rearK, st === 'windup' ? 1 : st === 'lunge' ? 0.45 : 0, st === 'windup' ? 3.2 : 6, dt);
+    this.down = st === 'dying' ? Math.min(0.7, this.down + dt * 0.25) : st === 'dead' ? damp(this.down, 1, 3, dt) : 0;
+    this.hurtT = Math.max(0, this.hurtT - dt);
     const stepLen = clamp(0.3 + spd * 0.13, 0.3, 1.0);
     const freq = Math.max(0.8, spd / stepLen);
     const duty = 0.72 - 0.22 * sp;                // stance fraction drops when running
@@ -393,11 +515,12 @@ export class Monster {
       const env = smooth(clamp(i / 3, 0, 1)); // the reared head stays steady, aimed at the prey
       const lat = und * env * Math.sin(this.wavePh - i * 0.62)
         + (i < 2 ? (1 - i * 0.5) * 0.07 * Math.sin(t * 0.9) * (1 - sp * 0.6) : 0);
-      const rear = i === 0 ? 0.18 * this.closeK + 0.05 * Math.sin(t * 1.3) : i === 1 ? 0.09 * this.closeK : 0;
+      const rear = (i === 0 ? 0.18 * this.closeK + 0.05 * Math.sin(t * 1.3) : i === 1 ? 0.09 * this.closeK : 0)
+        + this.rearK * (i === 0 ? 1.15 : i === 1 ? 0.7 : i === 2 ? 0.32 : i === 3 ? 0.1 : 0);
       const bob = 0.022 * Math.sin(this.gaitPh * PI * 4 - i * 0.8) * (0.3 + sp);
       const br = 0.012 * Math.sin(this.breathPh - i * 0.35);
       const x = p.x + f.z * lat, z = p.z - f.x * lat;
-      this._rp[i].set(x, this._ground(x, z) + this.segH[i] + rear + bob + br + writhe * (i % 2 ? 1 : -1), z);
+      this._rp[i].set(x, this._ground(x, z) + (this.segH[i] + rear + bob + br) * (1 - 0.72 * this.down) + writhe * (i % 2 ? 1 : -1), z);
     }
 
     // 2) Segment frames (plates follow the wave, the rise of the fore-body and bank into turns).
@@ -421,7 +544,8 @@ export class Monster {
       _m.compose(pos, q, _s); this.plates.setMatrixAt(i, _m);
       _s.set(w * (1 + 0.03 * brs), w * 0.9 * (1 + 0.05 * brs), SP * 1.2);
       _m.compose(pos, q, _s); this.unders.setMatrixAt(i, _m);
-      _s.set(w * 0.74, w * 0.38, w * 0.8);              // hugs the dome cross-section at the posterior margin
+      const wg = this.weakGlow;
+      _s.set(w * 0.74 * (1 + 0.18 * wg), w * 0.38 * (1 + 0.5 * wg), w * 0.8);  // hugs the dome cross-section at the posterior margin
       _t.copy(pos).addScaledVector(fw, -SP * 0.55);
       _m.compose(_t, q, _s); this.seams.setMatrixAt(i, _m);
     }
@@ -486,6 +610,11 @@ export class Monster {
           _t.copy(_rest).addScaledVector(hf, 0.3 * Math.sin(t * 14 + k));
           _t.y = this._ground(_rest.x, _rest.z) + 0.22 + 0.3 * Math.max(0, Math.sin(t * 19 + k * 1.4));
           _foot.lerp(_t, this.flail);
+        }
+        // Dead: legs curl up under the body.
+        if (this.down > 0.01) {
+          _t.copy(_hip).addScaledVector(_rh, s * reach * 0.35); _t.y = _hip.y - 0.05;
+          _foot.lerp(_t, this.down * (this.state === 'dead' ? 0.8 : 0.35));
         }
         // Tarsus stands on its claw: ankle above the foot, leaning toward the body.
         _ank.set(_hip.x - _foot.x, 0, _hip.z - _foot.z).normalize().multiplyScalar(0.38);
@@ -552,8 +681,12 @@ export class Monster {
       }
       this.antennae[k].rotation.set(st.x, st.y, 0);
     }
-    this.eyeLight.intensity = this.stunT > 0 ? 0.5 : 1.7 + Math.sin(t * 9) * 0.5;
-    this.mats.glowVein.emissiveIntensity = (agit ? 0.4 : 0.6) + 0.4 * (0.5 + 0.5 * Math.sin(this.breathPh));
+    const dead = st === 'dead' || st === 'dying';
+    this.eyeLight.intensity = dead ? Math.max(0, 0.5 * (1 - this.down)) : this.stunT > 0 ? 0.5 : 1.7 + Math.sin(t * 9) * 0.5;
+    this.mats.glowVein.emissiveIntensity = dead ? 0.05 + 0.4 * (1 - this.down)
+      : (agit ? 0.4 : 0.6) + 0.4 * (0.5 + 0.5 * Math.sin(this.breathPh)) + this.weakGlow * (1.6 + 0.9 * Math.sin(t * 6));
+    const hk = this.hurtT / 0.22;
+    this.mats.shell.emissive.setRGB(0.55 * hk, 0.04 * hk, 0.01 * hk);
   }
 
   // Oriented podomere: +Y along the bone, spines (+X) facing backward along the body.

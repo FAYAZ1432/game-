@@ -30,6 +30,12 @@ export class Player {
     this.exhausted = false;
     this.sinceRun = 0;
     this.dashT = 0;
+    this.carry = null;                       // hook pull: feet position driven by the grapple
+    this.push = new THREE.Vector3();         // knockback impulse (decays)
+    this.drainMul = 1;                       // sprint stamina drain multiplier (stability ability)
+    this.vmAmp = 0;                          // gait amplitude for the first-person hands
+    this.dodgeDir = null;
+    this.lockMove = false;                   // look around but stay put (dialogue)
     this.flashOn = true;
     this.flashBase = 16;
     this.flash = new THREE.SpotLight(0xdfe8ff, 16, 22, 0.52, 0.7, 2);
@@ -49,10 +55,22 @@ export class Player {
     this.stamina = this.staminaMax;
     this.exhausted = false;
     this.dashT = 0;
+    this.carry = null; this.push.set(0, 0, 0); this.dodgeDir = null;
   }
 
   setLook(yaw, pitch) { this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = pitch; }
   dash(k = 1) { this.dashT = PLAYER.DASH_TIME * k; }
+  // Short evasive burst along the current input direction (backwards when standing still).
+  dodge(time) {
+    const a = this.input.axis();
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw), rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
+    let x = fx * a.z + rx * a.x, z = fz * a.z + rz * a.x;
+    if (x * x + z * z < 0.01) { x = -fx; z = -fz; }
+    const l = Math.hypot(x, z);
+    this.dodgeDir = new THREE.Vector3(x / l, 0, z / l);
+    this.dashT = time;
+  }
+  knock(x, z) { this.push.x += x; this.push.z += z; }
   toggleFlash() { this.flashOn = !this.flashOn; this.flash.intensity = this.flashOn ? this.flashBase : 0; return this.flashOn; }
   // Passive respiratory perk: bigger, faster-refilling stamina bar.
   addLungs() { this.staminaMax += 1.2; this.regenMul += 0.15; this.stamina = this.staminaMax; }
@@ -74,13 +92,13 @@ export class Player {
     const ks = 1 - Math.exp(-PLAYER.LOOK_SMOOTH * dt);
     this.yaw += (this.tYaw - this.yaw) * ks;
     this.pitch += (this.tPitch - this.pitch) * ks;
-    const a = this.enabled ? this.input.axis() : { x: 0, z: 0, run: false };
+    const a = this.enabled && !this.lockMove ? this.input.axis() : { x: 0, z: 0, run: false };
     // Stamina: sprinting drains, resting refills after a short delay; empty bar = exhausted until 30 %.
     const moving = a.x !== 0 || a.z !== 0;
     let canRun = a.run && moving && !this.exhausted;
     if (this.dashT > 0) this.dashT -= dt;
     if (canRun && this.dashT <= 0) {
-      this.stamina = Math.max(0, this.stamina - dt);
+      this.stamina = Math.max(0, this.stamina - dt * this.drainMul);
       this.sinceRun = 0;
       if (this.stamina <= 0) { this.exhausted = true; canRun = false; this.audio.pant?.(true); }
     } else {
@@ -95,16 +113,26 @@ export class Player {
     if (wish.lengthSq() > 1) wish.normalize();
     // Sprint works in every direction (slightly slower backwards) so the player can look back while fleeing.
     const max = this.dashT > 0 ? PLAYER.DASH_SPEED : canRun ? PLAYER.RUN * (a.z < 0 ? PLAYER.BACK_RUN : 1) : PLAYER.WALK;
-    const target = wish.multiplyScalar(max);
-    const k = 1 - Math.exp(-PLAYER.ACCEL * dt);
-    this.vel.x += (target.x - this.vel.x) * k;
-    this.vel.z += (target.z - this.vel.z) * k;
-    // Sub-stepped move + collide (prevents tunnelling through thin walls when sprinting).
-    const steps = Math.ceil((this.speed * dt) / 0.15) || 1;
-    for (let i = 0; i < steps; i++) {
-      this.pos.x += (this.vel.x * dt) / steps;
-      this.pos.z += (this.vel.z * dt) / steps;
-      this._collide(colliders);
+    const target = this.dodgeDir && this.dashT > 0 ? this.dodgeDir.clone().multiplyScalar(PLAYER.DASH_SPEED * 1.25) : wish.multiplyScalar(max);
+    if (this.dashT <= 0) this.dodgeDir = null;
+    const k = 1 - Math.exp(-PLAYER.ACCEL * (this.dodgeDir ? 2.5 : 1) * dt);
+    if (this.carry) {
+      // Hook pull: the grapple drives the feet along its path; no walking, no collisions.
+      this.vel.set(0, 0, 0); this.push.set(0, 0, 0);
+      this.pos.x = this.carry.x; this.pos.z = this.carry.z;
+    } else {
+      this.vel.x += (target.x - this.vel.x) * k;
+      this.vel.z += (target.z - this.vel.z) * k;
+      const kp = Math.exp(-7 * dt);
+      this.push.multiplyScalar(kp);
+      const vx = this.vel.x + this.push.x, vz = this.vel.z + this.push.z;
+      // Sub-stepped move + collide (prevents tunnelling through thin walls when sprinting).
+      const steps = Math.ceil((Math.hypot(vx, vz) * dt) / 0.15) || 1;
+      for (let i = 0; i < steps; i++) {
+        this.pos.x += (vx * dt) / steps;
+        this.pos.z += (vz * dt) / steps;
+        this._collide(colliders);
+      }
     }
     // ---------- Gait: phase advances with distance; one footfall every PI ----------
     const sp = this.speed;
@@ -126,6 +154,7 @@ export class Player {
       this.idleT += dt;
     }
     const amp = moving2 ? Math.min(1, sp / PLAYER.WALK) : 0;
+    this.vmAmp += (amp - this.vmAmp) * Math.min(1, dt * 8);
     const ampY = (run ? 0.062 : 0.034) * amp, ampX = (run ? 0.03 : 0.022) * amp;
     const g = this.gait;
     const bobY = ampY * (0.5 - 0.5 * Math.cos(2 * (g - 0.18))) - ampY * 0.5;   // dip at heel strike, rise mid-stance
@@ -151,8 +180,11 @@ export class Player {
       if (this.breathT <= 0) { this.breathT = clamp(1.9 - fatigue * 1.2 - (run ? 0.3 : 0), 0.55, 2.2); this.audio.breath?.(clamp(fatigue * 0.8 + (run ? 0.35 : 0), 0.15, 1)); }
     }
     // Ground height (curbs, plaza steps) with a damped follow: stepping up dips then recovers.
-    const gTarget = this.groundAt ? this.groundAt(this.pos.x, this.pos.z) : 0;
-    this.gy += (gTarget - this.gy) * Math.min(1, dt * 11);
+    if (this.carry) this.gy = this.carry.y;
+    else {
+      const gTarget = this.groundAt ? this.groundAt(this.pos.x, this.pos.z) : 0;
+      this.gy += (gTarget - this.gy) * Math.min(1, dt * (Math.abs(gTarget - this.gy) > 1.5 ? 4 : 11));
+    }
     // ---------- Camera ----------
     this.shakeT += dt;
     this.trauma = Math.max(0, this.trauma - dt * 0.9);

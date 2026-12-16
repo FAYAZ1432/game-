@@ -1,354 +1,682 @@
-// Gallery: builds/disposes rooms on demand (current + next only), owns doors, seals,
-// terminals, exhibit pedestals, the two night-time districts (approach + escape), collision boxes
-// and a fixed light rig: 7 pooled spotlights, alarm, moon, hemisphere. The light count never
-// changes, so moving between rooms and the street never recompiles shaders: outdoors the pooled
-// spotlights are re-assigned to the nearest street lamps (cross-faded), the facade floodlight and
-// the lit gallery entrance.
+// Gallery: builds/disposes sections on demand (current + next only), the final hall (arena), the two
+// night-time districts (approach + escape), collision boxes and a fixed light rig (7 pooled spotlights,
+// alarm, lantern, moon, hemisphere). The light count never changes, so moving between sections, the
+// arena and the street never recompiles shaders.
+//
+// Section layout (d = distance into the section, world z = z0 - d):
+//   d 0..6.4    stair hall: 1.2 m landing at the upper-floor level (UP), carpeted flight down
+//               (section 0: flat vestibule with the street entrance instead)
+//   d 6.4..19   tall corridor (nave) with four ground-floor side rooms: 3 exhibit rooms
+//               (specimen + explanation board + engraved plate) and a PC room; key pedestal at the end
+//   d 19..25    upper floor (mezzanine) reached only with the grappling hook (anchor ring over the
+//               balustrade): bronze door at z1, quiz board, a second PC
 import * as THREE from 'three';
-import { ROOM, DOOR, ATMOS } from './config.js';
+import { ROOM, DOOR, ATMOS, ARENA } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
-import { V, UNIT, scaleUV, lathe, taperTube, bake, disposeTree } from './geo.js';
+import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
-import { toAr, easeOutCubic, easeInCubic, easeOutBounce } from './util.js';
+import { toAr, easeOutCubic, easeInCubic, easeOutBounce, clamp } from './util.js';
 
-const { W, D, H, WALL, DOOR_W, DOOR_H } = ROOM;
+const { W, D, H, WALL, DOOR_W, DOOR_H, UP, ST, CW, HS, MZ } = ROOM;
 const HALF = WALL / 2;
-const SLOTS = [[-4.4, 4.6], [4.4, 4.6], [-4.4, 12.6], [4.4, 12.6]];
-const TERMINAL = [DOOR_W / 2 + 1.25, D - 1.1]; // quiz board stands beside the exit door
-const PSH = H - 1.32;                          // pilaster shaft height (plinth + base below, capital above)
+const LAND = 1.2;                               // landing depth at the top of a stair hall
+const STEPS = 22;                               // risers per flight
+const CX = CW / 2;                              // corridor half width
+const SX0 = CX + WALL;                          // side-room inner face (x)
+const SXC = (SX0 + W / 2) / 2;                  // side-room centre line (x)
+const ROWS = [[ST + WALL, 12.7], [13.0, MZ]];   // side-room rows along d
+const ROWC = ROWS.map(([a, b]) => (a + b) / 2);
+const DW2 = 1.9, DH2 = 2.9;                     // side-room doorways
+const MZF = MZ + 0.5;                           // walkable mezzanine starts here (front wall + balustrade)
+const KEY_D = 17.4;                             // key pedestal
+const ANCHOR = { y: H - 1.45, d: MZ + 0.15 };   // hook ring over the balustrade
+const LANDING_D = MZ + 1.6;                     // where the hook sets the player down
+const SLOTS = [[-SXC, ROWC[0]], [SXC, ROWC[0]], [-SXC, ROWC[1]]]; // exhibit rooms L1, R1, L2 (R2 = PC room)
+const TERMINAL = [DOOR_W / 2 + 1.25, D - 1.1];  // quiz board on the upper floor, beside the door
+const PSH = H - 1.32;                           // pilaster shaft height
 // Indoor bounce fill: calibrated so diffuse surfaces keep the brightness the old studio env gave.
 const HEMI_IN = { sky: 0xfffaf3, ground: 0x665950, intensity: 1.0 };
-const BEAMS_Z = [2.0, 5.6, 9.0, 12.4, 16.0];   // coffer cross-beams (clear of the exhibit lamps)
-const PLATES = [[-1, 4.65], [1, 4.65], [-1, 13.35], [1, 13.35]]; // wall plates behind each exhibit slot
+const NC = { cast: false };
 const part = (g, m, x, y, z, sx, sy, sz) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); return o; };
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const lerpN = (a, b, t) => a + (b - a) * t;
 
-// ---------- Shared architectural geometry ----------
+// ---------- Shared geometry cache (identical in every section, never disposed) ----------
 const GEO = {};
+const SHARED = new Set(Object.values(UNIT));
+function cached(key, make) {
+  let g = GEO[key];
+  if (!g) { g = GEO[key] = make(); g.userData.shared = true; SHARED.add(g); }
+  return g;
+}
+const f3 = (v) => v.toFixed(3);
+// Box with world-scaled UVs (texture repeats every `tile` metres on every face).
+function boxUV(w, h, d, tile) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  const uv = g.attributes.uv, n = g.attributes.normal;
+  for (let i = 0; i < uv.count; i++) {
+    const nx = Math.abs(n.getX(i)), ny = Math.abs(n.getY(i));
+    const su = nx > 0.5 ? d : w, sv = ny > 0.5 ? d : h;
+    uv.setXY(i, (uv.getX(i) * su) / tile, (uv.getY(i) * sv) / tile);
+  }
+  return g;
+}
+const boxG = (w, h, d, tile = 6) => cached(`box:${f3(w)}:${f3(h)}:${f3(d)}:${tile}`, () => boxUV(w, h, d, tile));
+const floorG = (w, d) => cached(`floor:${f3(w)}:${f3(d)}`, () => scaleUV(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), w / 4, d / 4));
+const ceilG = (w, d, tile = 5) => cached(`ceil:${f3(w)}:${f3(d)}`, () => scaleUV(new THREE.PlaneGeometry(w, d).rotateX(Math.PI / 2), w / tile, d / tile));
+const simple = (key, make) => cached(key, make);
+// Wall-run trims (built along +z, inward normal +x; rotated into place).
+const TRIM = {
+  wain: (L) => simple(`wain:${f3(L)}`, () => scaleUV(new THREE.BoxGeometry(0.04, 1.2, L), L, 1)),
+  rail: (L) => simple(`rail:${f3(L)}`, () => new THREE.BoxGeometry(0.07, 0.07, L)),
+  base: (L) => simple(`skirt:${f3(L)}`, () => new THREE.BoxGeometry(0.05, 0.2, L)),
+  crown: (L) => simple(`crown:${f3(L)}`, () => new THREE.BoxGeometry(0.12, 0.3, L)),
+  lip: (L) => simple(`lip:${f3(L)}`, () => new THREE.BoxGeometry(0.24, 0.06, L)),
+  cove: (L) => simple(`cove:${f3(L)}`, () => new THREE.BoxGeometry(0.04, 0.03, Math.max(0.1, L - 0.4))),
+  wash: (L) => simple(`wash:${f3(L)}`, () => new THREE.PlaneGeometry(1.5, Math.max(0.1, L - 0.4)).rotateX(Math.PI / 2)),
+};
 function geo() {
-  if (GEO.floor) return GEO;
-  GEO.floor = scaleUV(new THREE.PlaneGeometry(W, D).rotateX(-Math.PI / 2), W / 4, D / 4);
-  GEO.ceil = scaleUV(new THREE.PlaneGeometry(W, D).rotateX(Math.PI / 2), W / 5, D / 5);
-  GEO.side = scaleUV(new THREE.BoxGeometry(WALL, H, D), D / 6, H / 6);
-  const segW = (W - DOOR_W) / 2;
-  GEO.endSeg = scaleUV(new THREE.BoxGeometry(segW, H, HALF), segW / 6, H / 6);
-  GEO.endFull = scaleUV(new THREE.BoxGeometry(W, H, HALF), W / 6, H / 6);
-  GEO.lintel = scaleUV(new THREE.BoxGeometry(DOOR_W, H - DOOR_H, HALF), DOOR_W / 6, (H - DOOR_H) / 6);
-  GEO.leaf = new THREE.BoxGeometry(DOOR_W / 2, DOOR_H, 0.12);
-  GEO.frameV = new THREE.BoxGeometry(0.22, DOOR_H + 0.22, WALL + 0.12);
-  GEO.frameH = new THREE.BoxGeometry(DOOR_W + 0.44, 0.22, WALL + 0.12);
-  GEO.shutter = scaleUV(new THREE.BoxGeometry(DOOR_W + 0.2, DOOR_H + 0.1, 0.08), 1, 3);
-  GEO.strip = new THREE.BoxGeometry(0.05, 0.04, D - 0.6);
-  GEO.pillar = new THREE.BoxGeometry(0.6, H, 0.6);
-  GEO.pedestal = lathe([[0.5, 0], [0.52, 0.05], [0.42, 0.12], [0.38, 0.5], [0.4, 0.88], [0.5, 0.95], [0.5, 1.0], [0, 1.0]], { alongZ: false, segments: 48, samples: 30 });
-  GEO.ring = new THREE.TorusGeometry(0.47, 0.015, 8, 64).rotateX(Math.PI / 2);
-  GEO.disc = new THREE.CylinderGeometry(0.44, 0.44, 0.03, 48);
-  GEO.lampHouse = new THREE.CylinderGeometry(0.18, 0.32, 0.3, 24, 1, true);
-  GEO.lampDisc = new THREE.CircleGeometry(0.3, 24).rotateX(Math.PI / 2);
-  GEO.beam = new THREE.CylinderGeometry(0.04, 0.04, 1, 8);
-  GEO.plaque = new THREE.PlaneGeometry(0.72, 0.24);
-  GEO.sign = new THREE.PlaneGeometry(5.2, 1.3);
-  GEO.hitbox = new THREE.BoxGeometry(1.2, 2.2, 1.2);
-  GEO.doorHit = new THREE.BoxGeometry(DOOR_W, DOOR_H, 0.4);
-  GEO.rubble = new THREE.DodecahedronGeometry(1, 0);
-  GEO.stripe = new THREE.PlaneGeometry(DOOR_W / 2 - 0.1, 0.12);
-  GEO.lockLamp = new THREE.SphereGeometry(0.11, 16, 12);
-  GEO.base = new THREE.BoxGeometry(0.05, 0.2, D);                         // skirting board
-  GEO.baseEnd = new THREE.BoxGeometry((W - DOOR_W) / 2, 0.2, 0.05);
-  GEO.crown = new THREE.BoxGeometry(0.12, 0.3, D);                        // crown fascia
-  GEO.crownLip = new THREE.BoxGeometry(0.24, 0.06, D);
-  // --- Luxury interior kit (all merged into the room's static mesh) ---
-  GEO.crownEnd = new THREE.BoxGeometry(W, 0.3, 0.12);
-  GEO.crownLipEnd = new THREE.BoxGeometry(W, 0.06, 0.24);
-  GEO.wainSide = scaleUV(new THREE.BoxGeometry(0.04, 1.2, D), D, 1);       // walnut panels: 1 module per metre
-  GEO.wainEnd = scaleUV(new THREE.BoxGeometry(segW, 1.2, 0.04), segW, 1);
-  GEO.railSide = new THREE.BoxGeometry(0.07, 0.07, D);                       // chair rail
-  GEO.railEnd = new THREE.BoxGeometry(segW, 0.07, 0.07);
-  GEO.pPlinth = scaleUV(new THREE.BoxGeometry(0.36, 0.34, 0.74), 0.5, 0.3);  // travertine pilaster: plinth,
-  GEO.pTorus = new THREE.BoxGeometry(0.32, 0.08, 0.66);                      // base moulding,
-  GEO.pShaft = scaleUV(new THREE.BoxGeometry(0.28, PSH, 0.56), 0.5, PSH / 2); // shaft,
-  GEO.pNeck = new THREE.BoxGeometry(0.31, 0.1, 0.62);                        // necking,
-  GEO.pCap = scaleUV(new THREE.BoxGeometry(0.36, 0.18, 0.78), 0.5, 0.2);     // capital / abacus
-  GEO.cofX = scaleUV(new THREE.BoxGeometry(W, 0.42, 0.36), W / 3, 0.2);     // coffered ceiling beams
-  GEO.cofZ = scaleUV(new THREE.BoxGeometry(0.36, 0.42, D), 0.2, D / 3);
-  GEO.filX = new THREE.BoxGeometry(W, 0.025, 0.3);                           // gilt fillets under the beams
-  GEO.filZ = new THREE.BoxGeometry(0.3, 0.025, D);
-  GEO.cove = new THREE.BoxGeometry(0.04, 0.03, D - 0.4);                     // hidden LED cove line
-  GEO.coveEnd = new THREE.BoxGeometry(W - 0.4, 0.03, 0.04);
-  GEO.wash = new THREE.PlaneGeometry(1.5, D - 0.4).rotateX(Math.PI / 2);     // ceiling wash (faces down, u=0 at -x)
-  GEO.jamb = scaleUV(new THREE.BoxGeometry(0.34, DOOR_H + 0.05, 0.12), 0.4, 2);
-  GEO.plinthB = new THREE.BoxGeometry(0.42, 0.42, 0.16);
-  GEO.frieze = scaleUV(new THREE.BoxGeometry(DOOR_W + 0.68, 0.44, 0.12), 2, 0.3);
-  GEO.cornice = new THREE.BoxGeometry(DOOR_W + 1.04, 0.1, 0.24);
-  GEO.corniceTop = new THREE.BoxGeometry(DOOR_W + 1.16, 0.06, 0.28);
-  GEO.bezel = new THREE.TorusGeometry(0.15, 0.025, 8, 32);
-  GEO.plateMat = new THREE.BoxGeometry(0.02, 1.26, 1.04);                    // passe-partout behind a plate
-  GEO.frV = new THREE.BoxGeometry(0.06, 1.46, 0.1);                          // gilt frame bars
-  GEO.frH = new THREE.BoxGeometry(0.06, 0.1, 1.24);
-  GEO.picBar = new THREE.CylinderGeometry(0.025, 0.025, 0.72, 12).rotateX(Math.PI / 2); // picture light
-  GEO.picArm = new THREE.BoxGeometry(0.16, 0.025, 0.025);
-  GEO.picGlow = new THREE.BoxGeometry(0.02, 0.01, 0.62);
-  Object.values(GEO).forEach((g) => { g.userData.shared = true; });
+  if (GEO.ready) return GEO;
+  GEO.ready = true;
+  const g = (k, v) => { GEO[k] = v; v.userData.shared = true; SHARED.add(v); };
+  g('leafFrameV', new THREE.BoxGeometry(0.22, DOOR_H + 0.22, WALL + 0.12));
+  g('leafFrameH', new THREE.BoxGeometry(DOOR_W + 0.44, 0.22, WALL + 0.12));
+  g('shutter', scaleUV(new THREE.BoxGeometry(DOOR_W + 0.2, DOOR_H + 0.1, 0.08), 1, 3));
+  g('pedestal', lathe([[0.5, 0], [0.52, 0.05], [0.42, 0.12], [0.38, 0.5], [0.4, 0.88], [0.5, 0.95], [0.5, 1.0], [0, 1.0]], { alongZ: false, segments: 48, samples: 30 }));
+  g('ring', new THREE.TorusGeometry(0.47, 0.015, 8, 64).rotateX(Math.PI / 2));
+  g('disc', new THREE.CylinderGeometry(0.44, 0.44, 0.03, 48));
+  g('lampHouse', new THREE.CylinderGeometry(0.18, 0.32, 0.3, 24, 1, true));
+  g('lampDisc', new THREE.CircleGeometry(0.3, 24).rotateX(Math.PI / 2));
+  g('plaque', new THREE.PlaneGeometry(0.72, 0.24));
+  g('hitbox', new THREE.BoxGeometry(1.2, 2.2, 1.2));
+  g('doorHit', new THREE.BoxGeometry(DOOR_W, DOOR_H, 0.4));
+  g('rubble', new THREE.DodecahedronGeometry(1, 0));
+  g('lockLamp', new THREE.SphereGeometry(0.11, 16, 12));
+  g('pPlinth', scaleUV(new THREE.BoxGeometry(0.36, 0.34, 0.74), 0.5, 0.3));
+  g('pTorus', new THREE.BoxGeometry(0.32, 0.08, 0.66));
+  g('pShaft', scaleUV(new THREE.BoxGeometry(0.28, PSH, 0.56), 0.5, PSH / 2));
+  g('pNeck', new THREE.BoxGeometry(0.31, 0.1, 0.62));
+  g('pCap', scaleUV(new THREE.BoxGeometry(0.36, 0.18, 0.78), 0.5, 0.2));
+  g('jamb', scaleUV(new THREE.BoxGeometry(0.34, DOOR_H + 0.05, 0.12), 0.4, 2));
+  g('plinthB', new THREE.BoxGeometry(0.42, 0.42, 0.16));
+  g('frieze', scaleUV(new THREE.BoxGeometry(DOOR_W + 0.68, 0.44, 0.12), 2, 0.3));
+  g('cornice', new THREE.BoxGeometry(DOOR_W + 1.04, 0.1, 0.24));
+  g('corniceTop', new THREE.BoxGeometry(DOOR_W + 1.16, 0.06, 0.28));
+  g('bezel', new THREE.TorusGeometry(0.15, 0.025, 8, 32));
+  g('plateMat', new THREE.BoxGeometry(0.02, 1.26, 1.04));
+  g('frV', new THREE.BoxGeometry(0.06, 1.46, 0.1));
+  g('frH', new THREE.BoxGeometry(0.06, 0.1, 1.24));
+  g('picBar', new THREE.CylinderGeometry(0.025, 0.025, 0.72, 12).rotateX(Math.PI / 2));
+  g('picArm', new THREE.BoxGeometry(0.16, 0.025, 0.025));
+  g('picGlow', new THREE.BoxGeometry(0.02, 0.01, 0.62));
+  g('baluster', lathe([[0.05, 0], [0.055, 0.06], [0.03, 0.14], [0.065, 0.42], [0.03, 0.7], [0.045, 0.76], [0.05, 0.8], [0, 0.8]], { alongZ: false, segments: 14, samples: 16 }));
+  g('rod', new THREE.CylinderGeometry(0.012, 0.012, 2.5, 8).rotateZ(Math.PI / 2));
+  g('ringAnchor', new THREE.TorusGeometry(0.3, 0.045, 12, 40));
+  g('anchorHit', new THREE.SphereGeometry(0.85, 10, 8));
+  g('clamp', new THREE.CylinderGeometry(0.16, 0.2, 0.34, 20));
+  g('jar', new THREE.SphereGeometry(0.34, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2));
+  g('jarWall', new THREE.CylinderGeometry(0.34, 0.34, 0.4, 32, 1, true));
+  g('keyPed', lathe([[0.36, 0], [0.38, 0.06], [0.28, 0.14], [0.24, 0.8], [0.3, 0.9], [0.4, 0.96], [0.4, 1.0], [0, 1.0]], { alongZ: false, segments: 40, samples: 24 }));
+  g('cushion', new THREE.CylinderGeometry(0.26, 0.29, 0.07, 32));
+  g('sign', new THREE.PlaneGeometry(3.6, 0.9));
+  g('dsign', new THREE.PlaneGeometry(1.7, 0.42));
+  g('board', new THREE.PlaneGeometry(2.4, 1.62));
+  g('boardFrame', new THREE.BoxGeometry(0.06, 1.76, 2.54));
+  g('screen', new THREE.PlaneGeometry(0.58, 0.34));
+  g('pcHit', new THREE.BoxGeometry(1.5, 1.6, 1.1));
   return GEO;
 }
 
 // Box collider helper (XZ AABB).
 const box = (minX, maxX, minZ, maxZ, extra = {}) => ({ minX, maxX, minZ, maxZ, ...extra });
 
-function addMesh(parent, g, mat, x, y, z, { cast = true, receive = true, shared = true } = {}) {
+function addMesh(parent, g, mat, x, y, z, { cast = true, receive = true } = {}) {
   const m = new THREE.Mesh(g, mat);
   m.position.set(x, y, z);
   m.castShadow = cast; m.receiveShadow = receive;
-  if (shared) m.userData.sharedGeo = true;
+  if (g.userData.shared) m.userData.sharedGeo = true;
   parent.add(m);
   return m;
 }
-
 function ownGlow(color, intensity) {
   return new THREE.MeshStandardMaterial({ color: 0x050505, emissive: new THREE.Color(color), emissiveIntensity: intensity, roughness: 0.4 });
 }
+// Bake a static group (one mesh per material) and free the temporary (non-cached) source geometries.
+function bakeStatic(group) {
+  const out = bake(group, { keepSources: true, respectCast: true });
+  group.traverse((o) => { if (o.isMesh && !SHARED.has(o.geometry)) o.geometry.dispose(); });
+  return out;
+}
 
-// ---------- Room ----------
-class Room {
-  constructor(index, gallery) {
-    this.index = index;
-    this.def = ROOMS[index];
-    this.z0 = -index * D;
-    this.z1 = -(index + 1) * D;
-    this.zc = (this.z0 + this.z1) / 2;
-    this.group = new THREE.Group();
-    this.group.name = 'room' + index;
-    this.colliders = [];
-    this.hits = [];
-    this.exhibits = [];
-    this.lamps = [];
-    this.ownMats = [];
-    this.last = index === ROOM.COUNT - 1;
-    this._build(gallery);
+// ---------- Canvas textures ----------
+const plain = (html) => html.replace(/<[^>]+>/g, '');
+function wrapLines(g, text, maxW) {
+  const words = text.split(/\s+/), lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (g.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
   }
-
-  own(m) { this.ownMats.push(m); return m; }
-
-  _build(gallery) {
-    const G = geo(), grp = this.group, z0 = this.z0, z1 = this.z1, zc = this.zc;
-    // Static architecture is collected here and merged into one mesh per material at the end
-    // (walls, floor, ceiling, pillars, beams, trims, frames, pedestals, lamp housings: ~45 meshes -> ~10).
-    const arch = this.arch = new THREE.Group();
-    const accent = this.def.accent;
-    const wallM = M.damask(), floorM = M.marbleFloor();
-    addMesh(arch, G.floor, floorM, 0, 0, zc, { cast: false });
-    addMesh(arch, G.ceil, M.ceiling(), 0, H, zc, { cast: false });
-    addMesh(arch, G.side, wallM, -W / 2 - HALF, H / 2, zc, { cast: false });
-    addMesh(arch, G.side, wallM, W / 2 + HALF, H / 2, zc, { cast: false });
-    this.colliders.push(box(-W / 2 - WALL, -W / 2, z1, z0, { wall: true }), box(W / 2, W / 2 + WALL, z1, z0, { wall: true }));
-
-    // Near wall (solid in room 0, doorway elsewhere) + far wall with doorway.
-    const segW = (W - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
-    const nz = z0 - HALF / 2, fz = z1 + HALF / 2;
-    {
-      // Every room (including room 0, the gallery entrance) has a doorway + hidden shutter in its near wall.
-      for (const s of [-1, 1]) addMesh(arch, G.endSeg, wallM, s * segX, H / 2, nz, { cast: false });
-      addMesh(arch, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, nz, { cast: false });
-      this.colliders.push(box(-W / 2, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z0 - HALF, z0 + HALF, { wall: true }));
-      this._buildShutter(nz);
+  if (cur) lines.push(cur);
+  return lines;
+}
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.direction = 'rtl';
+  draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+const hex = (c) => '#' + c.toString(16).padStart(6, '0');
+// Explanation board of a side room: name, group, scientific name and the curriculum points.
+function boardTexture(def, accent) {
+  return canvasTex(1024, 692, (g, w, h) => {
+    const bg = g.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#0d1513'); bg.addColorStop(1, '#070b0a');
+    g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#b08d57'; g.lineWidth = 6; g.strokeRect(14, 14, w - 28, h - 28);
+    g.strokeStyle = 'rgba(176,141,87,0.35)'; g.lineWidth = 2; g.strokeRect(28, 28, w - 56, h - 56);
+    g.textAlign = 'right'; g.textBaseline = 'top';
+    g.fillStyle = hex(accent); g.font = '700 30px Cairo, Tahoma, sans-serif';
+    g.fillText(`${def.group} · شرح علمي`, w - 60, 50);
+    g.fillStyle = '#f2ead6'; g.font = '900 60px Cairo, Tahoma, sans-serif';
+    g.fillText(def.name, w - 60, 88);
+    g.textAlign = 'left'; g.fillStyle = '#8fa39a'; g.font = 'italic 400 28px Georgia, serif';
+    g.fillText(def.sci || '', 60, 112);
+    g.fillStyle = '#b08d57'; g.fillRect(60, 172, w - 120, 3);
+    g.textAlign = 'right'; g.font = '600 30px Cairo, Tahoma, sans-serif';
+    let y = 200;
+    for (const p of def.points) {
+      const lines = wrapLines(g, plain(p), w - 170);
+      g.fillStyle = hex(accent); g.beginPath(); g.arc(w - 72, y + 21, 8, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#e8efe9';
+      for (const l of lines) { if (y > h - 70) break; g.fillText(l, w - 96, y); y += 44; }
+      y += 12;
     }
-    for (const s of [-1, 1]) addMesh(arch, G.endSeg, wallM, s * segX, H / 2, fz, { cast: false });
-    addMesh(arch, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, fz, { cast: false });
-    this.colliders.push(box(-W / 2, -DOOR_W / 2, z1 - HALF, z1 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z1 - HALF, z1 + HALF, { wall: true }));
-
-    // Travertine pilasters (plinth, base moulding, shaft, necking, capital) frame the wall bays.
-    const stripM = M.glow(accent, 0.8);
-    for (const s of [-1, 1]) {
-      for (const z of [z0 - 0.38, zc, z1 + 0.38]) this._pilaster(arch, s, z);
-      addMesh(arch, G.strip, stripM, s * (W / 2 - 0.07), 0.04, zc, { cast: false });
-    }
-    // Walnut raised-panel wainscot + chair rail + skirting; crown fascia with a gilt lip and a hidden
-    // warm LED cove on top washing the ceiling (emissive line + additive wash, no extra lights).
-    const panel = M.wainscot(), rail = M.paint(0x2a1a10, 0.38, 0.0), skirt = M.paint(0x0c0a09, 0.35, 0.1);
-    const crown = M.cofferWood(), gold = M.gilt(), coveM = M.cove();
-    for (const s of [-1, 1]) {
-      addMesh(arch, G.wainSide, panel, s * (W / 2 - 0.02), 0.6, zc, { cast: false });
-      addMesh(arch, G.railSide, rail, s * (W / 2 - 0.035), 1.215, zc, { cast: false });
-      addMesh(arch, G.base, skirt, s * (W / 2 - 0.045), 0.1, zc, { cast: false });
-      addMesh(arch, G.crown, crown, s * (W / 2 - 0.06), H - 0.45, zc, { cast: false });
-      addMesh(arch, G.crownLip, gold, s * (W / 2 - 0.12), H - 0.63, zc, { cast: false });
-      addMesh(arch, G.cove, coveM, s * (W / 2 - 0.1), H - 0.285, zc, { cast: false });
-      const wash = addMesh(arch, G.wash, M.coveWash(), s * (W / 2 - 0.75), H - 0.012, zc, { cast: false, receive: false });
-      if (s > 0) wash.rotation.y = Math.PI;
-      for (const [z, dir] of [[z0 - HALF, -1], [z1 + HALF, 1]]) {
-        addMesh(arch, G.wainEnd, panel, s * segX, 0.6, z + dir * 0.02, { cast: false });
-        addMesh(arch, G.railEnd, rail, s * segX, 1.215, z + dir * 0.035, { cast: false });
-        addMesh(arch, G.baseEnd, skirt, s * segX, 0.1, z + dir * 0.065, { cast: false });
-      }
-    }
-    for (const [z, dir] of [[z0 - HALF, -1], [z1 + HALF, 1]]) {
-      addMesh(arch, G.crownEnd, crown, 0, H - 0.45, z + dir * 0.06, { cast: false });
-      addMesh(arch, G.crownLipEnd, gold, 0, H - 0.63, z + dir * 0.12, { cast: false });
-      addMesh(arch, G.coveEnd, coveM, 0, H - 0.285, z + dir * 0.1, { cast: false });
-      this._architrave(z, dir);
-    }
-    // Coffered ceiling: dark stained beams on a grid with gilt fillets (beams rest on the crown).
-    for (const zz of BEAMS_Z) {
-      addMesh(arch, G.cofX, crown, 0, H - 0.21, z0 - zz, { cast: false });
-      addMesh(arch, G.filX, gold, 0, H - 0.4325, z0 - zz, { cast: false });
-    }
-    for (const x of [-2, 2]) {
-      addMesh(arch, G.cofZ, crown, x, H - 0.21, zc, { cast: false });
-      addMesh(arch, G.filZ, gold, x, H - 0.4325, zc, { cast: false });
-    }
-
-    this._buildDoor(fz);
-    this._buildSign(fz);
-    this._buildTerminal();
-    this.def.exhibits.forEach((ex, i) => this._buildExhibit(ex, i));
-    this._buildPlates();
-    if (this.last) this._buildExitDecor(fz);
-    grp.add(bake(arch, { keepSources: true, respectCast: true }));
-    this.arch = null;
-  }
-
-  _pilaster(arch, s, z) {
-    const G = geo(), tr = M.travertine(), w = W / 2;
-    addMesh(arch, G.pPlinth, tr, s * (w - 0.18), 0.17, z);
-    addMesh(arch, G.pTorus, tr, s * (w - 0.16), 0.38, z);
-    addMesh(arch, G.pShaft, tr, s * (w - 0.14), 0.42 + PSH / 2, z);
-    addMesh(arch, G.pNeck, tr, s * (w - 0.155), 0.47 + PSH, z);
-    addMesh(arch, G.pCap, tr, s * (w - 0.18), 0.61 + PSH, z);
-    this.colliders.push(s < 0 ? box(-w, -w + 0.36, z - 0.37, z + 0.37, { wall: true }) : box(w - 0.36, w, z - 0.37, z + 0.37, { wall: true }));
-  }
-
-  // Stone door surround on a wall face zf (dir = into the room): jambs on plinth blocks, frieze, cornice.
-  _architrave(zf, dir) {
-    const G = geo(), tr = M.travertine(), a = this.arch, d = (k) => zf + dir * k;
-    for (const s of [-1, 1]) {
-      addMesh(a, G.jamb, tr, s * (DOOR_W / 2 + 0.17), (DOOR_H + 0.05) / 2, d(0.06));
-      addMesh(a, G.plinthB, tr, s * (DOOR_W / 2 + 0.17), 0.21, d(0.08));
-    }
-    addMesh(a, G.frieze, tr, 0, DOOR_H + 0.27, d(0.06));
-    addMesh(a, G.cornice, tr, 0, DOOR_H + 0.54, d(0.12));
-    addMesh(a, G.corniceTop, M.gilt(), 0, DOOR_H + 0.62, d(0.14), { cast: false });
-  }
-
-  // Engraved plates in gilt frames behind each exhibit slot: stippled dorsal views of this room's own
-  // specimens (one atlas texture + one material per room), each under a brass picture light.
-  _buildPlates() {
-    const specs = this.exhibits.filter((e) => e.def.kind !== 'board' && e.spec.userData.size);
-    if (!specs.length) return;
-    const cw = 384, ch = 480, bw = cw - 68, bh = ch - 150;
-    const tex = plateAtlas(specs.map((e, k) => ({ pts: stipplePoints(e.spec, bw, bh), name: e.def.name, group: e.def.group, sci: e.def.sci, num: toAr(this.index * 3 + k + 1) })), { cw, ch });
-    const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.16 }));
-    mat.userData.ownTexture = tex;
-    const G = geo(), a = this.arch, gold = M.gilt(), brass = M.brass(), matM = M.paint(0x14201c, 0.85, 0.0), glowM = M.cove();
-    const n = specs.length;
-    PLATES.forEach(([s, dz], j) => {
-      const ex = this.exhibits[j] && specs.includes(this.exhibits[j]) ? this.exhibits[j] : specs[j % n];
-      const k = specs.indexOf(ex), z = this.z0 - dz, wx = s * (W / 2), yc = 2.55, inward = -s;
-      const g = new THREE.PlaneGeometry(0.88, 1.1);
-      const uv = g.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setX(i, (k + uv.getX(i)) / n);
-      const pl = addMesh(a, g, mat, wx + inward * 0.026, yc, z, { cast: false, shared: false });
-      pl.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
-      addMesh(a, G.plateMat, matM, wx + inward * 0.012, yc, z, { cast: false });
-      for (const sz of [-1, 1]) addMesh(a, G.frV, gold, wx + inward * 0.03, yc, z + sz * 0.57, { cast: false });
-      for (const sy of [-1, 1]) addMesh(a, G.frH, gold, wx + inward * 0.03, yc + sy * 0.68, z, { cast: false });
-      addMesh(a, G.picArm, brass, wx + inward * 0.08, yc + 0.86, z, { cast: false });
-      addMesh(a, G.picBar, brass, wx + inward * 0.17, yc + 0.86, z, { cast: false });
-      addMesh(a, G.picGlow, glowM, wx + inward * 0.17, yc + 0.832, z, { cast: false });
+    g.fillStyle = 'rgba(232,239,233,0.45)'; g.font = '600 24px Cairo, Tahoma, sans-serif'; g.textAlign = 'center';
+    g.fillText('انقر على العينة أو اللوحة لتشريحها بالسكين وقراءة الشرح كاملاً', w / 2, h - 58);
+  });
+}
+// Poster in the PC room: the four classes compared.
+function posterTexture() {
+  return canvasTex(1024, 640, (g, w, h) => {
+    g.fillStyle = '#efe6d2'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#6b4a22'; g.lineWidth = 10; g.strokeRect(10, 10, w - 20, h - 20);
+    g.textAlign = 'center'; g.textBaseline = 'top'; g.fillStyle = '#2a1a0a';
+    g.font = '900 54px Cairo, Tahoma, sans-serif'; g.fillText('تصنيف المفصليات', w / 2, 30);
+    const cols = [
+      ['القشريات', ['رأس صدري وبطن', 'قرنا استشعار ×٢', 'خياشيم', 'غدد خضراء']],
+      ['العنكبيات', ['رأس صدري وبطن', '٤ أزواج أرجل', 'بلا قرون استشعار', 'رئات كتابية']],
+      ['الحشرات', ['رأس وصدر وبطن', '٣ أزواج أرجل', 'قرنا استشعار', 'قصبات هوائية']],
+      ['المئة والألف', ['حلقات كثيرة', 'زوج/زوجان لكل حلقة', 'مفترسة/عاشبة', 'قصبات هوائية']],
+    ];
+    const cw = (w - 80) / 4;
+    cols.forEach(([t, items], i) => {
+      const x = w - 40 - cw * i - cw / 2;
+      g.fillStyle = ['#7a2a14', '#4a2a6a', '#6a5a10', '#7a1a1a'][i];
+      g.fillRect(x - cw / 2 + 8, 120, cw - 16, 70);
+      g.fillStyle = '#fff'; g.font = '900 34px Cairo, Tahoma, sans-serif'; g.fillText(t, x, 132);
+      g.fillStyle = '#2a1a0a'; g.font = '700 27px Cairo, Tahoma, sans-serif';
+      items.forEach((s, k) => g.fillText(s, x, 220 + k * 92));
     });
-  }
+  });
+}
 
-  _buildShutter(nz) {
+// ---------- Shared builders (sections + arena) ----------
+// Stone door surround on a wall face zf (dir = into the room): jambs on plinth blocks, frieze, cornice.
+function architrave(a, zf, dir, y0) {
+  const G = geo(), tr = M.travertine(), d = (k) => zf + dir * k;
+  for (const s of [-1, 1]) {
+    addMesh(a, G.jamb, tr, s * (DOOR_W / 2 + 0.17), y0 + (DOOR_H + 0.05) / 2, d(0.06));
+    addMesh(a, G.plinthB, tr, s * (DOOR_W / 2 + 0.17), y0 + 0.21, d(0.08));
+  }
+  addMesh(a, G.frieze, tr, 0, y0 + DOOR_H + 0.27, d(0.06));
+  addMesh(a, G.cornice, tr, 0, y0 + DOOR_H + 0.54, d(0.12));
+  addMesh(a, G.corniceTop, M.gilt(), 0, y0 + DOOR_H + 0.62, d(0.14), NC);
+}
+// Wall finish along a straight wall face. (cx, cz): centre of the face, L: its length, (nx, nz): inward
+// normal, y0: floor, y1: ceiling. low = wainscot + chair rail + skirting; top = crown + gilt lip + LED cove
+// (+ the additive ceiling wash).
+function wallRun(a, cx, cz, L, nx, nz, y0, y1, { low = true, top = true, wash = true } = {}) {
+  if (L < 0.12) return;
+  const ry = Math.atan2(-nz, nx);
+  const put = (g, m, off, y, opts = NC) => { const o = addMesh(a, g, m, cx + nx * off, y, cz + nz * off, opts); o.rotation.y = ry; return o; };
+  if (low) {
+    put(TRIM.wain(L), M.wainscot(), 0.02, y0 + 0.6);
+    put(TRIM.rail(L), M.paint(0x2a1a10, 0.38, 0.0), 0.035, y0 + 1.215);
+    put(TRIM.base(L), M.paint(0x0c0a09, 0.35, 0.1), 0.045, y0 + 0.1);
+  }
+  if (top) {
+    put(TRIM.crown(L), M.cofferWood(), 0.06, y1 - 0.45);
+    put(TRIM.lip(L), M.gilt(), 0.12, y1 - 0.63);
+    put(TRIM.cove(L), M.cove(), 0.1, y1 - 0.285);
+    if (wash) put(TRIM.wash(L), M.coveWash(), 0.75, y1 - 0.012, { cast: false, receive: false });
+  }
+}
+// Travertine pilaster against a wall face at x = wx (inward normal sx = +-1), at z.
+function pilaster(a, colliders, wx, sx, z, y0 = 0) {
+  const G = geo(), tr = M.travertine();
+  addMesh(a, G.pPlinth, tr, wx + sx * 0.18, y0 + 0.17, z);
+  addMesh(a, G.pTorus, tr, wx + sx * 0.16, y0 + 0.38, z);
+  addMesh(a, G.pShaft, tr, wx + sx * 0.14, y0 + 0.42 + PSH / 2, z);
+  addMesh(a, G.pNeck, tr, wx + sx * 0.155, y0 + 0.47 + PSH, z);
+  addMesh(a, G.pCap, tr, wx + sx * 0.18, y0 + 0.61 + PSH, z);
+  colliders.push(sx > 0 ? box(wx, wx + 0.36, z - 0.37, z + 0.37, { wall: true }) : box(wx - 0.36, wx, z - 0.37, z + 0.37, { wall: true }));
+}
+// Carpeted stair flight across the full width `w`: a landing at UP for d < LAND, then STEPS risers down
+// to the floor at d = ST. Solid travertine blocks, red wool runner held by brass stair rods.
+function stairs(a, z0, w) {
+  const rise = UP / STEPS, run = (ST - LAND) / (STEPS - 1), Z = (d) => z0 - d;
+  const tr = M.travertine(), carpet = M.paint(0x5a0e15, 0.95, 0), brass = M.brass();
+  addMesh(a, boxG(w, UP, LAND, 2), tr, 0, UP / 2, Z(LAND / 2));
+  addMesh(a, boxG(2.4, 0.012, LAND - 0.05, 2), carpet, 0, UP + 0.006, Z(LAND / 2 + 0.025), NC);
+  for (let k = 0; k < STEPS - 1; k++) {
+    const top = UP - (k + 1) * rise, d0 = LAND + k * run;
+    addMesh(a, boxG(w, top, run, 2), tr, 0, top / 2, Z(d0 + run / 2));
+    addMesh(a, boxG(2.4, 0.012, run, 2), carpet, 0, top + 0.006, Z(d0 + run / 2), NC);
+    addMesh(a, boxG(2.4, rise, 0.012, 2), carpet, 0, top + rise / 2, Z(d0 + 0.006), NC);
+    addMesh(a, geo().rod, brass, 0, top + 0.02, Z(d0 + 0.03), NC);
+  }
+}
+const stairGround = (d) => (d < LAND ? UP : d < ST ? UP * (1 - (d - LAND) / (ST - LAND)) : 0);
+// Ground height inside a section (pure geometry: valid even if the section is not built).
+export function sectionGround(i, x, z) {
+  const d = -i * D - z;
+  if (i > 0 && d < ST) return stairGround(d);
+  return d >= MZ + 0.25 ? UP : 0;
+}
+function arenaGround(x, z) { return stairGround(-ROOM.COUNT * D - z); }
+
+// Bronze vault door at plane zf (opening toward -z), bottom at y0. Returns { leaves, lockMat, lockLamp, collider, hit }.
+function bronzeDoor(owner, zf, y0, { exit = false } = {}) {
+  const G = geo(), grp = owner.group, a = owner.arch;
+  const bz = M.bronze(), br = M.brass();
+  for (const s of [-1, 1]) addMesh(a, G.leafFrameV, bz, s * (DOOR_W / 2 + 0.11), y0 + DOOR_H / 2, zf);
+  addMesh(a, G.leafFrameH, bz, 0, y0 + DOOR_H + 0.11, zf);
+  const LW = DOOR_W / 2, pw = LW - 0.32, leaves = [];
+  for (const s of [-1, 1]) {
+    const leaf = new THREE.Group();
+    leaf.position.set(s * DOOR_W / 4, y0 + DOOR_H / 2, zf + 0.12);
+    const p = new THREE.Group();
+    p.add(part(UNIT.box, bz, 0, 0, 0, LW, DOOR_H, 0.12));
+    for (const [cy, ph] of [[0.55, 1.55], [-0.95, 0.85]]) {
+      p.add(part(UNIT.box, bz, 0, cy, 0.068, pw - 0.1, ph - 0.1, 0.016));
+      for (const sy of [-1, 1]) p.add(part(UNIT.box, bz, 0, cy + sy * ph / 2, 0.072, pw + 0.06, 0.05, 0.026));
+      for (const sx of [-1, 1]) p.add(part(UNIT.box, bz, sx * pw / 2, cy, 0.072, 0.05, ph + 0.06, 0.026));
+    }
+    p.add(part(UNIT.box, br, 0, -DOOR_H / 2 + 0.14, 0.064, LW - 0.06, 0.2, 0.008));
+    p.add(part(UNIT.box, br, 0, -0.375, 0.064, LW, 0.04, 0.01));
+    p.add(part(UNIT.cyl, br, -s * (LW / 2 - 0.13), 0.1, 0.1, 0.028, 0.8, 0.028));
+    for (const sy of [-0.28, 0.48]) p.add(part(UNIT.box, br, -s * (LW / 2 - 0.13), sy, 0.08, 0.03, 0.03, 0.05));
+    leaf.add(bake(p));
+    leaf.userData.base = s * DOOR_W / 4;
+    grp.add(leaf);
+    leaves.push(leaf);
+  }
+  const lockMat = owner.own(ownGlow(exit ? 0x20ff60 : 0xff2020, 3));
+  const lockLamp = addMesh(grp, G.lockLamp, lockMat, exit ? 1.2 : 0, y0 + DOOR_H + 0.27, zf + HALF + 0.17, NC);
+  addMesh(a, G.bezel, M.gilt(), lockLamp.position.x, y0 + DOOR_H + 0.27, zf + HALF + 0.19, NC);
+  const collider = box(-DOOR_W / 2, DOOR_W / 2, zf - 0.05, zf + 0.22, { door: true });
+  owner.colliders.push(collider);
+  const hit = addMesh(grp, G.doorHit, hitMat, 0, y0 + DOOR_H / 2, zf + 0.3, NC);
+  hit.userData.interact = { type: 'door', room: owner };
+  owner.hits.push(hit);
+  return { leaves, lockMat, lockLamp, collider, hit };
+}
+// Door state machine shared by sections and the arena exit.
+const DoorMixin = {
+  openDoor(fast = false) { this.doorState = 'opening'; this.doorT = 0; this.doorFast = fast; this.lockMat.emissive.setHex(0xffb000); },
+  closeDoorInstant() {
+    this.doorState = 'locked'; this.doorT = 0; this.lockMat.emissive.setHex(0xff2020);
+    this.leaves.forEach((l) => { l.position.x = l.userData.base; });
+    if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider);
+  },
+  slamDoor() { this.doorState = 'slam'; this.slamT = 0; },
+  _updateDoor(dt) {
+    if (this.doorState === 'opening') {
+      this.doorT = Math.min(1, this.doorT + dt / (this.doorFast ? 0.55 : DOOR.OPEN_TIME));
+      const k = easeOutCubic(this.doorT);
+      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * k * (DOOR_W / 2 + 0.05); });
+      if (this.doorT > 0.8) { const i = this.colliders.indexOf(this.doorCollider); if (i >= 0) this.colliders.splice(i, 1); }
+      if (this.doorT >= 1) { this.doorState = 'open'; this.lockMat.emissive.setHex(0x20ff60); }
+    } else if (this.doorState === 'slam') {
+      this.slamT = Math.min(1, this.slamT + dt / DOOR.SEAL_TIME);
+      const k = easeInCubic(this.slamT);
+      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * (1 - k) * (DOOR_W / 2 + 0.05); });
+      if (this.slamT >= 1) { this.doorState = 'sealed'; this.lockMat.emissive.setHex(0xff2020); if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider); }
+    }
+  },
+  // Emergency shutter in the near doorway (+ rubble pile), dropped once the player is through.
+  _buildShutter(nz, y0) {
     const G = geo();
-    this.shutter = addMesh(this.group, G.shutter, M.shutter(), 0, DOOR_H + 1.9, nz);
-    this.sealed = false;
-    this.sealT = 0;
-    // Pre-built rubble pile (revealed on seal).
+    this.shutterY = [y0 + DOOR_H + 1.9, y0 + DOOR_H / 2 + 0.05];
+    this.shutter = addMesh(this.group, G.shutter, M.shutter(), 0, this.shutterY[0], nz);
+    this.sealed = false; this.sealT = 0;
     const pile = new THREE.Group();
     for (let i = 0; i < 26; i++) {
       const r = 0.18 + Math.random() * 0.4;
       const m = new THREE.Mesh(G.rubble, M.rock());
-      m.position.set((Math.random() - 0.5) * (DOOR_W + 1.6), r * 0.6 + Math.random() * Math.max(0, 1.2 - Math.abs(m.position.x)) * 0.8, nz - 0.3 - Math.random() * 1.4);
+      const x = (Math.random() - 0.5) * (DOOR_W + 1.6);
+      m.position.set(x, y0 + r * 0.6 + Math.random() * Math.max(0, 1.2 - Math.abs(x)) * 0.8, nz - 0.3 - Math.random() * Math.min(1.0, LAND - 0.2));
       m.scale.set(r, r * 0.75, r);
       m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       m.castShadow = m.receiveShadow = true;
       m.userData.sharedGeo = true;
       pile.add(m);
     }
-    pile.visible = false;
-    pile.scale.y = 0.01;
+    pile.visible = false; pile.scale.y = 0.01;
+    pile.position.y = 0;
     this.rubble = pile;
     this.group.add(pile);
-  }
-
-  _buildDoor(fz) {
-    const G = geo(), grp = this.group;
-    const bz = M.bronze(), br = M.brass();
-    for (const s of [-1, 1]) addMesh(this.arch, G.frameV, bz, s * (DOOR_W / 2 + 0.11), DOOR_H / 2, this.z1);
-    addMesh(this.arch, G.frameH, bz, 0, DOOR_H + 0.11, this.z1);
-    // Bronze leaves: two inset fields with bolection mouldings, brass kick plate, rail band and pull bar.
-    // Each leaf is baked to one mesh per material (the group slides as a unit).
-    const LW = DOOR_W / 2, pw = LW - 0.32;
-    this.leaves = [];
-    for (const s of [-1, 1]) {
-      const leaf = new THREE.Group();
-      leaf.position.set(s * DOOR_W / 4, DOOR_H / 2, this.z1 + 0.12);
-      const p = new THREE.Group();
-      p.add(part(UNIT.box, bz, 0, 0, 0, LW, DOOR_H, 0.12));
-      for (const [cy, ph] of [[0.55, 1.55], [-0.95, 0.85]]) {
-        p.add(part(UNIT.box, bz, 0, cy, 0.068, pw - 0.1, ph - 0.1, 0.016));
-        for (const sy of [-1, 1]) p.add(part(UNIT.box, bz, 0, cy + sy * ph / 2, 0.072, pw + 0.06, 0.05, 0.026));
-        for (const sx of [-1, 1]) p.add(part(UNIT.box, bz, sx * pw / 2, cy, 0.072, 0.05, ph + 0.06, 0.026));
-      }
-      p.add(part(UNIT.box, br, 0, -DOOR_H / 2 + 0.14, 0.064, LW - 0.06, 0.2, 0.008));
-      p.add(part(UNIT.box, br, 0, -0.375, 0.064, LW, 0.04, 0.01));
-      p.add(part(UNIT.cyl, br, -s * (LW / 2 - 0.13), 0.1, 0.1, 0.028, 0.8, 0.028));
-      for (const sy of [-0.28, 0.48]) p.add(part(UNIT.box, br, -s * (LW / 2 - 0.13), sy, 0.08, 0.03, 0.03, 0.05));
-      leaf.add(bake(p));
-      leaf.userData.base = s * DOOR_W / 4;
-      grp.add(leaf);
-      this.leaves.push(leaf);
+  },
+  seal() {
+    if (!this.shutter || this.sealed) return;
+    this.sealed = true; this.sealT = 0; this.rubble.visible = true;
+    this.colliders.push(box(-DOOR_W / 2, DOOR_W / 2, this.z0 - 0.6, this.z0 + 0.1, { seal: true }));
+  },
+  _updateSeal(dt) {
+    if (this.shutter && this.sealed && this.sealT < 1) {
+      this.sealT = Math.min(1, this.sealT + dt / DOOR.SEAL_TIME);
+      this.shutter.position.y = lerpN(this.shutterY[0], this.shutterY[1], easeOutBounce(this.sealT));
+      this.rubble.scale.y = Math.max(0.01, easeOutCubic(Math.min(1, this.sealT * 1.2)));
     }
-    this.lockMat = this.own(ownGlow(0xff2020, 3));
-    // Lock lamp: a jewel set in the stone frieze, in a gilt bezel.
-    this.lockLamp = addMesh(grp, G.lockLamp, this.lockMat, 0, DOOR_H + 0.27, this.z1 + HALF + 0.17, { cast: false });
-    addMesh(this.arch, G.bezel, M.gilt(), 0, DOOR_H + 0.27, this.z1 + HALF + 0.19, { cast: false });
-    this.doorT = 0;
-    this.doorState = 'locked'; // locked | opening | open | closed-sealed
-    this.doorCollider = box(-DOOR_W / 2, DOOR_W / 2, this.z1 - 0.05, this.z1 + 0.22, { door: true });
-    this.colliders.push(this.doorCollider);
-    const hit = addMesh(grp, G.doorHit, hitMat, 0, DOOR_H / 2, this.z1 + 0.3, { cast: false });
-    hit.userData.interact = { type: 'door', room: this };
-    this.hits.push(hit);
+  },
+};
+
+// Procedural office PC (walnut desk, monitor with a live canvas screen, keyboard, tower with LED strip,
+// desk lamp, office chair). Static parts go into the owner's baked architecture; returns the screen.
+function buildPC(owner, x, y, z, ry, tag) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z); g.rotation.y = ry;
+  const wood = M.wood(), steel = M.metal(0x8a9096, 0.35), plastic = M.paint(0x0b0c0e, 0.42, 0.15), dark = M.paint(0x1a1c1f, 0.55, 0.1);
+  const B = UNIT.box;
+  g.add(part(B, wood, 0, 0.74, 0, 1.4, 0.04, 0.72));
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(part(B, steel, sx * 0.66, 0.36, sz * 0.32, 0.04, 0.72, 0.04));
+  g.add(part(B, wood, 0, 0.47, -0.33, 1.3, 0.42, 0.02));
+  g.add(part(B, plastic, 0, 1.12, -0.18, 0.62, 0.38, 0.03));
+  g.add(part(B, plastic, 0, 0.9, -0.21, 0.05, 0.26, 0.04));
+  g.add(part(B, steel, 0, 0.768, -0.2, 0.26, 0.012, 0.17));
+  g.add(part(B, dark, 0, 0.772, 0.07, 0.44, 0.02, 0.14));
+  g.add(part(B, plastic, 0, 0.784, 0.07, 0.41, 0.006, 0.115));
+  g.add(part(UNIT.sphere, dark, 0.32, 0.772, 0.08, 0.035, 0.018, 0.055));
+  g.add(part(B, plastic, 0.5, 0.23, -0.05, 0.2, 0.44, 0.42));
+  g.add(part(B, owner.own(ownGlow(0x3aa8ff, 2.2)), 0.5, 0.23, 0.166, 0.012, 0.36, 0.004));
+  // Desk lamp: weighted base, two-part arm, warm shade.
+  const brass = M.brass();
+  g.add(part(UNIT.cyl, brass, -0.55, 0.77, -0.15, 0.08, 0.02, 0.08));
+  const arm1 = part(UNIT.cyl, brass, -0.55, 0.93, -0.15, 0.012, 0.32, 0.012); arm1.rotation.z = 0.25; g.add(arm1);
+  const arm2 = part(UNIT.cyl, brass, -0.46, 1.1, -0.1, 0.01, 0.26, 0.01); arm2.rotation.set(0.9, 0, -0.9); g.add(arm2);
+  g.add(part(UNIT.cone, M.paint(0x14301e, 0.5, 0.3), -0.36, 1.16, 0.0, 0.1, 0.14, 0.1));
+  g.add(part(UNIT.sphere, M.glow(0xffd9a0, 2.4), -0.36, 1.16, 0.0, 0.05, 0.03, 0.05));
+  // Office chair.
+  g.add(part(B, dark, 0, 0.48, 0.58, 0.5, 0.08, 0.48));
+  g.add(part(B, dark, 0, 0.86, 0.83, 0.48, 0.62, 0.06));
+  g.add(part(UNIT.cyl, steel, 0, 0.27, 0.58, 0.03, 0.38, 0.03));
+  for (let k = 0; k < 5; k++) { const a = k * Math.PI * 0.4, leg = part(B, steel, Math.sin(a) * 0.17, 0.06, 0.58 + Math.cos(a) * 0.17, 0.04, 0.03, 0.34); leg.rotation.y = a; g.add(leg); }
+  owner.arch.add(g);
+  // Live screen (own canvas material, updated when the discoveries change).
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 300;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = owner.own(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  mat.userData.ownTexture = tex;
+  const live = new THREE.Group();
+  live.position.copy(g.position); live.rotation.y = ry;
+  const scr = new THREE.Mesh(geo().screen, mat);
+  scr.position.set(0, 1.12, -0.163); scr.userData.sharedGeo = true;
+  live.add(scr);
+  const hit = new THREE.Mesh(geo().pcHit, hitMat);
+  hit.position.set(0, 0.95, 0.05); hit.userData.sharedGeo = true;
+  hit.userData.interact = { type: 'pc', room: owner, tag };
+  live.add(hit);
+  owner.group.add(live);
+  owner.hits.push(hit);
+  // Collider (desk + chair footprint, axis aligned for ry in 0 / +-PI/2).
+  const across = Math.abs(Math.sin(ry)) > 0.5;
+  const hx = across ? 0.62 : 0.74, hz = across ? 0.74 : 0.62;
+  owner.colliders.push(box(x - hx, x + hx, z - hz, z + hz));
+  const pc = { canvas, tex, tag, n: -1 };
+  owner.pcs.push(pc);
+  return pc;
+}
+function drawPC(pc, n, total) {
+  if (pc.n === n) return;
+  pc.n = n;
+  const g = pc.canvas.getContext('2d'), w = 512, h = 300;
+  const bg = g.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, '#04161a'); bg.addColorStop(1, '#0a2a22');
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#0f3d32'; g.fillRect(0, 0, w, 44);
+  g.direction = 'rtl'; g.textAlign = 'right'; g.textBaseline = 'middle';
+  g.fillStyle = '#5ef0b6'; g.font = '900 24px Cairo, Tahoma, sans-serif';
+  g.fillText('🧬 قاعدة بيانات المفصليات', w - 18, 23);
+  g.textAlign = 'center'; g.fillStyle = '#e8efe9'; g.font = '900 64px Cairo, Tahoma, sans-serif';
+  g.fillText(`${toAr(n)} / ${toAr(total)}`, w / 2, 130);
+  g.font = '700 22px Cairo, Tahoma, sans-serif'; g.fillStyle = '#8fd8bc';
+  g.fillText('مفصليات مكتشفة · عرض ثلاثي الأبعاد', w / 2, 190);
+  g.fillStyle = 'rgba(94,240,182,0.18)'; g.fillRect(40, 222, w - 80, 10);
+  g.fillStyle = '#5ef0b6'; g.fillRect(w - 40 - (w - 80) * (total ? n / total : 0), 222, (w - 80) * (total ? n / total : 0), 10);
+  g.fillStyle = '#ffb547'; g.font = '700 20px Cairo, Tahoma, sans-serif';
+  g.fillText('انقر بالزر الأيسر لفتح الجهاز', w / 2, 266);
+  pc.tex.needsUpdate = true;
+}
+
+// ---------- Section ----------
+class Room {
+  constructor(index) {
+    this.index = index;
+    this.def = ROOMS[index];
+    this.z0 = -index * D;
+    this.z1 = -(index + 1) * D;
+    this.zc = (this.z0 + this.z1) / 2;
+    this.first = index === 0;
+    this.last = index === ROOM.COUNT - 1;
+    this.base = this.first ? 0 : UP;      // level of the near doorway / landing
+    this.group = new THREE.Group();
+    this.group.name = 'section' + index;
+    this.colliders = [];
+    this.hits = [];
+    this.anchors = [];
+    this.exhibits = [];
+    this.lamps = [];
+    this.pcs = [];
+    this.ownMats = [];
+    this.keyState = 'hidden';            // hidden | rising | shown | taken
+    this.keyT = 0;
+    this._build();
   }
 
-  _buildSign(fz) {
-    const n = this.index + 1;
+  own(m) { this.ownMats.push(m); return m; }
+  Z(d) { return this.z0 - d; }
+
+  _build() {
+    const G = geo(), grp = this.group, Z = (d) => this.Z(d), z0 = this.z0, z1 = this.z1;
+    const a = this.arch = new THREE.Group();
+    const wallM = M.damask(), stone = M.travertine(), accent = this.def.accent;
+    // ---- floors, ceilings ----
+    addMesh(a, floorG(W, MZ), M.marbleFloor(), 0, 0, Z(MZ / 2), NC);
+    addMesh(a, floorG(W, D - MZ), M.marbleFloor(), 0, UP, Z((MZ + D) / 2), NC);
+    addMesh(a, ceilG(W, D), M.ceiling(), 0, H, this.zc, NC);
+    for (const [r0, r1] of ROWS) for (const s of [-1, 1]) addMesh(a, ceilG(W / 2 - SX0, r1 - r0, 3), M.ceiling(), s * SXC, HS, Z((r0 + r1) / 2), NC);
+    if (!this.first) stairs(a, z0, W);
+    // ---- outer walls ----
+    for (const s of [-1, 1]) addMesh(a, boxG(WALL, H, D), wallM, s * (W / 2 + HALF), H / 2, this.zc, NC);
+    this.colliders.push(box(-W / 2 - WALL, -W / 2, z1, z0, { wall: true }), box(W / 2, W / 2 + WALL, z1, z0, { wall: true }));
+    // ---- near wall (doorway at the landing level) + shutter; far wall (doorway on the upper floor) ----
+    const segW = (W - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
+    for (const [zf, y0] of [[z0 - HALF / 2, this.base], [z1 + HALF / 2, UP]]) {
+      for (const s of [-1, 1]) addMesh(a, boxG(segW, H, HALF), wallM, s * segX, H / 2, zf, NC);
+      addMesh(a, boxG(DOOR_W, H - y0 - DOOR_H, HALF), wallM, 0, (y0 + DOOR_H + H) / 2, zf, NC);
+    }
+    this.colliders.push(box(-W / 2, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z0 - HALF, z0 + HALF, { wall: true }));
+    this.colliders.push(box(-W / 2, -DOOR_W / 2, z1 - HALF, z1 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z1 - HALF, z1 + HALF, { wall: true }));
+    this._buildShutter(z0 - HALF / 2, this.base);
+    // ---- stair hall end walls (the corridor starts at d = ST) ----
+    const ew = W / 2 - CX;
+    for (const s of [-1, 1]) addMesh(a, boxG(ew, H, WALL), wallM, s * (CX + ew / 2), H / 2, Z(ST + HALF), NC);
+    for (const s of [-1, 1]) this.colliders.push(s < 0 ? box(-W / 2, -CX, Z(ST + WALL), Z(ST), { wall: true }) : box(CX, W / 2, Z(ST + WALL), Z(ST), { wall: true }));
+    // ---- corridor walls with the four side-room doorways ----
+    const gaps = [ST, ROWC[0] - DW2 / 2, ROWC[0] + DW2 / 2, ROWC[1] - DW2 / 2, ROWC[1] + DW2 / 2, MZ];
+    for (const s of [-1, 1]) {
+      const wx = s * (CX + HALF);
+      for (let k = 0; k < gaps.length; k += 2) {
+        const d0 = gaps[k], d1 = gaps[k + 1], L = d1 - d0;
+        addMesh(a, boxG(WALL, H, L), wallM, wx, H / 2, Z((d0 + d1) / 2), NC);
+        this.colliders.push(box(Math.min(s * CX, s * SX0), Math.max(s * CX, s * SX0), Z(d1), Z(d0), { wall: true }));
+      }
+      for (const dc of ROWC) addMesh(a, boxG(WALL, H - DH2, DW2), wallM, wx, (DH2 + H) / 2, Z(dc), NC);
+    }
+    // ---- side-room partitions ----
+    for (const s of [-1, 1]) {
+      addMesh(a, boxG(W / 2 - SX0, HS, WALL), wallM, s * SXC, HS / 2, Z(ROWS[0][1] + HALF), NC);
+      this.colliders.push(box(s < 0 ? -W / 2 : SX0, s < 0 ? -SX0 : W / 2, Z(ROWS[1][0]), Z(ROWS[0][1]), { wall: true }));
+    }
+    // ---- upper floor: front wall (stone), side walls above it, balustrade over the corridor ----
+    addMesh(a, boxG(CW, UP, WALL, 2), stone, 0, UP / 2, Z(MZ + HALF), NC);
+    for (const s of [-1, 1]) addMesh(a, boxG(ew, H, WALL), wallM, s * (CX + ew / 2), H / 2, Z(MZ + HALF), NC);
+    this.colliders.push(box(-W / 2, W / 2, Z(MZF), Z(MZ), { wall: true }));
+    this._balustrade(a, Z(MZ + WALL + 0.1));
+    // ---- luxury finishes ----
+    this._finishes(a);
+    // ---- coffered nave ceiling ----
+    const crown = M.cofferWood(), gold = M.gilt();
+    for (const d of [1.6, 4.8, ST + 0.1, ROWC[0], ROWS[0][1] + HALF, ROWC[1], MZ + 3.1, D - 0.5]) {
+      const full = d < ST + 0.5 || d > MZ + 1;
+      addMesh(a, boxG(full ? W : CW, 0.42, 0.36, 3), crown, 0, H - 0.21, Z(d), NC);
+      addMesh(a, boxG(full ? W : CW, 0.025, 0.3, 3), gold, 0, H - 0.4325, Z(d), NC);
+    }
+    for (const x of [-1.3, 1.3]) {
+      addMesh(a, boxG(0.36, 0.42, D, 3), crown, x, H - 0.21, this.zc, NC);
+      addMesh(a, boxG(0.3, 0.025, D, 3), gold, x, H - 0.4325, this.zc, NC);
+    }
+    // ---- content ----
+    this._buildDoor();
+    this._buildSign();
+    this._buildTerminal();
+    this.def.exhibits.forEach((ex, i) => this._buildExhibit(ex, i));
+    if (this.def.exhibits.length < 3) this._buildReadingRoom(...SLOTS[2]);
+    this._buildPlates();
+    this._buildDoorSigns();
+    this._buildPCRoom();
+    buildPC(this, -4.6, UP, z1 + 0.62, 0, 'up');
+    this._buildKey();
+    this._buildAnchor();
+    if (this.first) this._buildServiceDoor();
+    grp.add(bakeStatic(a));
+    this.arch = null;
+  }
+
+  _balustrade(a, z) {
+    const G = geo(), tr = M.travertine();
+    addMesh(a, boxG(CW, 0.12, 0.26, 2), tr, 0, UP + 0.06, z);
+    addMesh(a, boxG(CW, 0.1, 0.24, 2), tr, 0, UP + 0.97, z);
+    addMesh(a, simple('hrail', () => new THREE.CylinderGeometry(0.035, 0.035, CW, 14).rotateZ(Math.PI / 2)), M.brass(), 0, UP + 1.05, z, NC);
+    const n = Math.floor(CW / 0.26);
+    for (let k = 0; k < n; k++) addMesh(a, G.baluster, tr, -CW / 2 + 0.13 + k * (CW - 0.26) / (n - 1), UP + 0.12, z);
+  }
+
+  _finishes(a) {
+    const Z = (d) => this.Z(d), y0 = this.base;
+    // Stair hall: crown + cove on the side walls, dado on the near wall (at the landing level).
+    for (const s of [-1, 1]) wallRun(a, s * W / 2, Z(ST / 2), ST, -s, 0, 0, H, { low: this.first });
+    const segW = (W - DOOR_W) / 2;
+    for (const s of [-1, 1]) wallRun(a, s * (DOOR_W / 2 + segW / 2), this.z0 - HALF, segW, 0, -1, y0, H, { top: false });
+    wallRun(a, 0, this.z0 - HALF, W, 0, -1, y0, H, { low: false });
+    architrave(a, this.z0 - HALF, -1, y0);
+    // Stair hall end walls (face the stairs, toward +z).
+    for (const s of [-1, 1]) wallRun(a, s * (CX + (W / 2 - CX) / 2), Z(ST), W / 2 - CX, 0, 1, 0, H);
+    // Corridor: dado split around the doorways, crown + cove + wash along the full nave.
+    const gaps = [ST, ROWC[0] - DW2 / 2, ROWC[0] + DW2 / 2, ROWC[1] - DW2 / 2, ROWC[1] + DW2 / 2, MZ];
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < gaps.length; k += 2) wallRun(a, s * CX, Z((gaps[k] + gaps[k + 1]) / 2), gaps[k + 1] - gaps[k], -s, 0, 0, H, { top: false });
+      wallRun(a, s * CX, Z((ST + MZ) / 2), MZ - ST, -s, 0, 0, H, { low: false });
+      for (const d of [ST + 0.4, ROWS[0][1] + HALF, MZ - 0.4]) pilaster(a, this.colliders, s * CX, -s, Z(d));
+      // Side rooms: four walls each (dado, crown, LED cove; no wash under the low ceiling).
+      for (const [r0, r1] of ROWS) {
+        const L = r1 - r0, dc = (r0 + r1) / 2;
+        wallRun(a, s * W / 2, Z(dc), L, -s, 0, 0, HS, { wash: false });
+        wallRun(a, s * SXC, Z(r0), W / 2 - SX0, 0, -1, 0, HS, { wash: false });
+        wallRun(a, s * SXC, Z(r1), W / 2 - SX0, 0, 1, 0, HS, { wash: false });
+        const half = (L - DW2) / 2;
+        for (const sd of [-1, 1]) wallRun(a, s * SX0, Z(dc + sd * (DW2 / 2 + half / 2)), half, s, 0, 0, HS, { wash: false });
+        wallRun(a, s * SX0, Z(dc), L, s, 0, 0, HS, { low: false, wash: false });
+      }
+      // Upper floor walls.
+      wallRun(a, s * W / 2, Z((MZ + WALL + D) / 2), D - MZ - WALL, -s, 0, UP, H);
+      wallRun(a, s * (CX + (W / 2 - CX) / 2), Z(MZ + WALL), W / 2 - CX, 0, -1, UP, H);
+      wallRun(a, s * (DOOR_W / 2 + segW / 2), this.z1 + HALF, segW, 0, 1, UP, H, { top: false });
+    }
+    wallRun(a, 0, this.z1 + HALF, W, 0, 1, UP, H, { low: false });
+    architrave(a, this.z1 + HALF, 1, UP);
+    // Brass handrails along the stair walls.
+    if (!this.first) {
+      const len = Math.hypot(UP, ST - LAND), ang = Math.atan2(UP, ST - LAND);
+      const railG = simple('stairRail', () => new THREE.CylinderGeometry(0.03, 0.03, len, 12).rotateX(Math.PI / 2));
+      for (const s of [-1, 1]) {
+        const r = addMesh(a, railG, M.brass(), s * (W / 2 - 0.09), UP / 2 + 0.92, Z((LAND + ST) / 2), NC);
+        r.rotation.x = -ang;
+      }
+    }
+  }
+
+  _buildDoor() {
+    const d = bronzeDoor(this, this.z1, UP);
+    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider });
+    this.doorT = 0;
+    this.doorState = 'locked'; // locked | opening | open | slam | sealed
+    if (this.last) {
+      const tex = textTexture([{ text: 'القاعة الكبرى', size: 80, color: '#ff6b5a', weight: 900 }], { w: 512, h: 160, border: '#ff6b5a', bg: 'rgba(20,4,2,0.95)' });
+      const mat = this.own(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      mat.userData.ownTexture = tex;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.44), mat);
+      m.position.set(0, UP + DOOR_H + 0.27, this.z1 + HALF + 0.24);
+      this.group.add(m);
+      this.lockLamp.position.x = 1.2;
+    }
+  }
+
+  // Section title on the stone face of the upper floor, over the key pedestal.
+  _buildSign() {
     const tex = textTexture([
-      { text: this.last ? 'المخرج' : `الغرفة ${toAr(n)} من ${toAr(ROOM.COUNT)}`, size: 54, color: '#' + this.def.accent.toString(16).padStart(6, '0'), weight: 900 },
-      { text: this.def.title, size: 72, weight: 900 },
-    ], { w: 1024, h: 256, border: null, bg: 'rgba(4,6,8,0.85)' });
+      { text: `الممر ${toAr(this.index + 1)} من ${toAr(ROOM.COUNT)}`, size: 54, color: hex(this.def.accent), weight: 900 },
+      { text: this.def.title, size: 70, weight: 900 },
+    ], { w: 1024, h: 256, border: '#b08d57', bg: 'rgba(4,6,8,0.88)' });
     const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.6, roughness: 0.6 }));
     mat.userData.ownTexture = tex;
-    const sign = addMesh(this.group, geo().sign, mat, 0, DOOR_H + 1.35, fz + HALF / 2 + 0.02, { cast: false });
-    sign.userData.sharedGeo = true;
+    addMesh(this.group, geo().sign, mat, 0, 3.05, this.Z(MZ) + 0.02, NC);
+  }
+
+  // Small gilt-edged name boards over each side-room doorway (in the corridor).
+  _buildDoorSigns() {
+    const labels = [0, 1, 2].map((i) => this.def.exhibits[i] ? [this.def.exhibits[i].name, this.def.exhibits[i].group] : ['قاعة القراءة', 'شروحات المجموعات']);
+    labels.push(['حاسوب المعرض', 'قاعدة بيانات المكتشفات']);
+    [[-1, 0], [1, 0], [-1, 1], [1, 1]].forEach(([s, r], k) => {
+      const [t1, t2] = labels[k];
+      const tex = textTexture([{ text: t1, size: 64, weight: 900, color: '#f2ead6' }, { text: t2, size: 40, color: hex(this.def.accent) }], { w: 768, h: 190, border: '#b08d57', bg: 'rgba(6,8,8,0.92)' });
+      const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.45, roughness: 0.5 }));
+      mat.userData.ownTexture = tex;
+      const m = addMesh(this.group, geo().dsign, mat, s * (CX - 0.012), DH2 + 0.42, this.Z(ROWC[r]), NC);
+      m.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
+    });
   }
 
   _buildTerminal() {
-    const grp = this.group, x = TERMINAL[0], z = this.z0 - TERMINAL[1];
+    const x = TERMINAL[0], z = this.Z(TERMINAL[1]);
     const t = new THREE.Group();
-    t.position.set(x, 0, z);
+    t.position.set(x, UP, z);
     const kiosk = new THREE.Group();
-    const body = lathe([[0.45, 0], [0.42, 0.08], [0.22, 0.2], [0.18, 0.9], [0.25, 1.0], [0, 1.0]], { alongZ: false, segments: 32 });
-    kiosk.add(new THREE.Mesh(body, M.metal(0x1d2226, 0.35)));
+    kiosk.add(new THREE.Mesh(lathe([[0.45, 0], [0.42, 0.08], [0.22, 0.2], [0.18, 0.9], [0.25, 1.0], [0, 1.0]], { alongZ: false, segments: 32 }), M.metal(0x1d2226, 0.35)));
     const head = new THREE.Mesh(UNIT.box, M.metal(0x23292e, 0.3));
     head.position.set(0, 1.25, 0); head.scale.set(1.0, 0.7, 0.12); head.rotation.x = -0.35;
     kiosk.add(head);
-    const baked = bake(kiosk);
-    t.add(baked);
-    // Screen faces the entrance (+Z) and the exit (-Z): two-sided via two planes.
+    t.add(bake(kiosk));
     this.screenCanvas = document.createElement('canvas');
     this.screenCanvas.width = 512; this.screenCanvas.height = 320;
     this.screenTex = new THREE.CanvasTexture(this.screenCanvas);
@@ -361,10 +689,10 @@ class Room {
       sc.rotation.set(-0.35 * side, side < 0 ? Math.PI : 0, 0);
       t.add(sc);
     }
-    grp.add(t);
+    this.group.add(t);
     this.terminal = t;
     this.colliders.push(box(x - 0.55, x + 0.55, z - 0.55, z + 0.55));
-    const hit = addMesh(t, geo().hitbox, hitMat, 0, 1.1, 0, { cast: false });
+    const hit = addMesh(t, geo().hitbox, hitMat, 0, 1.1, 0, NC);
     hit.userData.interact = { type: 'terminal', room: this };
     this.hits.push(hit);
     this.quizState = 'locked'; // locked | ready | solved
@@ -372,81 +700,240 @@ class Room {
   }
 
   drawScreen() {
-    const g = this.screenCanvas.getContext('2d');
-    const w = 512, h = 320;
-    const viewed = this.exhibits.filter((e) => e.viewed).length, total = this.def.exhibits.length;
+    const g = this.screenCanvas.getContext('2d'), w = 512, h = 320;
+    const viewed = this.exhibits.filter((e) => e.viewed).length, total = this.exhibits.length;
     const state = this.quizState;
     g.fillStyle = state === 'solved' ? '#062a18' : state === 'ready' ? '#2a1c04' : '#160608';
     g.fillRect(0, 0, w, h);
     g.strokeStyle = state === 'solved' ? '#4dff9a' : state === 'ready' ? '#ffb547' : '#ff4d4d';
     g.lineWidth = 8; g.strokeRect(10, 10, w - 20, h - 20);
     g.direction = 'rtl'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillStyle = '#e8efe9';
-    g.font = '900 40px Cairo, Tahoma, sans-serif';
+    g.fillStyle = '#e8efe9'; g.font = '900 40px Cairo, Tahoma, sans-serif';
     g.fillText('لوحة الأسئلة', w / 2, 70);
-    g.font = '700 30px Cairo, Tahoma, sans-serif';
-    g.fillStyle = g.strokeStyle;
-    const msg = state === 'solved' ? '✔ تم فتح الباب' : state === 'ready' ? 'انقر لبدء الأسئلة' : `اطّلع على المعروضات ${toAr(viewed)}/${toAr(total)}`;
+    g.font = '700 30px Cairo, Tahoma, sans-serif'; g.fillStyle = g.strokeStyle;
+    const msg = state === 'solved' ? '✔ تم فتح الباب' : state === 'ready' ? 'انقر لبدء الأسئلة' : `شرّح العينات ${toAr(viewed)}/${toAr(total)}`;
     g.fillText(msg, w / 2, 160);
-    g.font = '400 24px Cairo, Tahoma, sans-serif';
-    g.fillStyle = '#8fa39a';
+    g.font = '400 24px Cairo, Tahoma, sans-serif'; g.fillStyle = '#8fa39a';
     g.fillText(this.def.title, w / 2, 240, w - 60);
     if (this.screenTex) this.screenTex.needsUpdate = true;
   }
 
+  // Exhibit side room: marble plinth + turntable specimen under its own ceiling lamp, explanation board
+  // on the outer wall (also clickable), name plaque angled toward the doorway.
   _buildExhibit(def, i) {
-    const G = geo(), grp = this.group;
-    const [sx, sz] = SLOTS[i];
-    const x = sx, z = this.z0 - sz;
+    const G = geo(), grp = this.group, accent = this.def.accent;
+    const [x, d] = SLOTS[i], z = this.Z(d), s = Math.sign(x), face = -s;
     const ped = new THREE.Group();
     ped.position.set(x, 0, z);
     addMesh(this.arch, G.pedestal, M.marble(), x, 0, z);
-    addMesh(this.arch, G.ring, M.glow(this.def.accent, 1.0), x, 1.0, z, { cast: false });
+    addMesh(this.arch, G.ring, M.glow(accent, 1.0), x, 1.0, z, NC);
     const turntable = new THREE.Group();
     turntable.position.y = 1.0;
     addMesh(turntable, G.disc, M.metal(0x0e1012, 0.25), 0, 0.015, 0);
     const spec = buildSpecimen(def.kind, def.opts || {}, def.kind === 'board' ? 1 : def.kind === 'pupa' ? 0.95 : 1.25);
-    addLife(spec, def.kind, (m) => this.own(m)); // breathing / antennae / body waves (GPU)
+    addLife(spec, def.kind, (m) => this.own(m));
     spec.position.y = 0.03;
     turntable.add(spec);
     ped.add(turntable);
-    // Name plaque angled toward the aisle.
     const tex = textTexture([{ text: def.name, size: 64, weight: 900 }, { text: def.group, size: 40, color: '#5ef0b6' }], { w: 768, h: 256, border: '#b08d57', bg: 'rgba(10,10,10,0.92)' });
     const pm = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.18, roughness: 0.5, metalness: 0.2 }));
     pm.userData.ownTexture = tex;
-    const plaque = addMesh(ped, G.plaque, pm, -Math.sign(x) * 0.0, 0.75, 0, { cast: false });
-    const face = -Math.sign(x);
-    plaque.position.set(face * 0.47, 0.72, 0);
+    const plaque = addMesh(ped, G.plaque, pm, face * 0.47, 0.72, 0, NC);
     plaque.rotation.set(0, face * Math.PI / 2, 0);
     plaque.rotateX(-0.5);
-    // Ceiling lamp housing
+    // Ceiling lamp housing (its disc glows; the pooled spot sits at the lens).
     const lampM = this.own(ownGlow(0xfff2d8, 3));
     const lamp = new THREE.Group();
-    lamp.position.set(x + face * 1.2, H - 0.35, z + 0.8);
-    addMesh(this.arch, G.lampHouse, M.metal(0x111315, 0.5), lamp.position.x, lamp.position.y, lamp.position.z, { cast: false });
-    addMesh(lamp, G.lampDisc, lampM, 0, -0.14, 0, { cast: false });
+    lamp.position.set(x + face * 1.0, HS - 0.18, z + 0.7);
+    addMesh(this.arch, G.lampHouse, M.metal(0x111315, 0.5), lamp.position.x, lamp.position.y, lamp.position.z, NC);
+    addMesh(lamp, G.lampDisc, lampM, 0, -0.14, 0, NC);
     grp.add(lamp);
     this.lamps.push({ mat: lampM, base: 3, flicker: Math.random() < 0.35 });
     grp.add(ped);
     this.colliders.push(box(x - 0.6, x + 0.6, z - 0.6, z + 0.6));
-    const hit = addMesh(ped, G.hitbox, hitMat, 0, 1.2, 0, { cast: false });
+    const hit = addMesh(ped, G.hitbox, hitMat, 0, 1.2, 0, NC);
     spec.children.forEach((m) => { m.userData.orig = m.material; });
-    const ex = { def, ped, turntable, spec, spin: def.kind !== 'board', viewed: false, light: lamp.position.clone(), target: V(x, 1.25, z), hit, layer: 0, organs: null, dissectable: def.kind !== 'board' };
+    const light = lamp.position.clone(); light.y -= 0.16;
+    const ex = { def, ped, turntable, spec, spin: def.kind !== 'board', viewed: false, light, target: V(x, 1.25, z), hit, layer: 0, organs: null, dissectable: def.kind !== 'board', slot: i };
     hit.userData.interact = { type: 'exhibit', room: this, exhibit: ex };
     this.hits.push(hit);
+    // Explanation board on the outer wall, gilt frame, brass picture light.
+    const btex = boardTexture(def, accent);
+    const bm = this.own(new THREE.MeshStandardMaterial({ map: btex, emissive: 0xffffff, emissiveMap: btex, emissiveIntensity: 0.32, roughness: 0.6 }));
+    bm.userData.ownTexture = btex;
+    const wx = s * W / 2;
+    const board = addMesh(grp, G.board, bm, wx - s * 0.035, 2.08, z, NC);
+    board.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
+    addMesh(this.arch, G.boardFrame, M.gilt(), wx - s * 0.02, 2.08, z, NC);
+    addMesh(this.arch, G.picBar, M.brass(), wx - s * 0.2, 3.02, z, NC).scale.set(1, 1, 3.2);
+    addMesh(this.arch, G.picGlow, M.cove(), wx - s * 0.2, 2.995, z, NC).scale.set(1, 1, 3.4);
+    const bhit = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.7, 2.5), hitMat);
+    bhit.position.set(wx - s * 0.2, 2.08, z);
+    bhit.userData.interact = { type: 'exhibit', room: this, exhibit: ex, board: true };
+    grp.add(bhit);
+    this.hits.push(bhit);
     this.exhibits.push(ex);
   }
 
-  _buildExitDecor(fz) {
-    // Green EXIT sign over the last door.
-    const tex = textTexture([{ text: 'مَخرج ←', size: 90, color: '#4dff9a', weight: 900 }], { w: 512, h: 160, border: '#4dff9a', bg: 'rgba(0,20,8,0.95)' });
-    const mat = this.own(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  // Two-exhibit sections: the third side room is a reading room (bench + group comparison poster).
+  _buildReadingRoom(x, d) {
+    const z = this.Z(d), s = Math.sign(x), a = this.arch;
+    const tex = posterTexture();
+    const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25, roughness: 0.8 }));
     mat.userData.ownTexture = tex;
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.4), mat);
-    m.position.set(0, DOOR_H + 0.27, this.z1 + HALF + 0.24); // over the frieze, in front of the bezel
-    this.group.add(m);
-    this.lockLamp.position.x = 1.2;
+    const p = addMesh(this.group, new THREE.PlaneGeometry(2.6, 1.62), mat, s * (W / 2 - 0.03), 2.1, z, NC);
+    p.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
+    addMesh(a, geo().boardFrame, M.gilt(), s * (W / 2 - 0.015), 2.1, z, NC).scale.set(1, 1, 1.08);
+    const wood = M.wood(), steel = M.metal(0x2a2e32, 0.4);
+    addMesh(a, boxG(0.5, 0.06, 1.9, 1), wood, x, 0.46, z);
+    for (const sz of [-0.8, 0.8]) addMesh(a, boxG(0.44, 0.43, 0.06, 1), steel, x, 0.215, z + sz);
+    this.colliders.push(box(x - 0.3, x + 0.3, z - 1.0, z + 1.0));
   }
+
+  // Engraved plates (stippled dorsal views) in gilt frames, one per exhibit room on its near wall.
+  _buildPlates() {
+    const specs = this.exhibits.filter((e) => e.def.kind !== 'board' && e.spec.userData.size);
+    if (!specs.length) return;
+    const cw = 384, ch = 480, bw = cw - 68, bh = ch - 150;
+    const tex = plateAtlas(specs.map((e) => ({ pts: stipplePoints(e.spec, bw, bh), name: e.def.name, group: e.def.group, sci: e.def.sci, num: toAr(this.index * 3 + e.slot + 1) })), { cw, ch });
+    const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.16 }));
+    mat.userData.ownTexture = tex;
+    const G = geo(), a = this.arch, gold = M.gilt(), brass = M.brass(), matM = M.paint(0x14201c, 0.85, 0.0), glowM = M.cove();
+    const n = specs.length;
+    specs.forEach((ex, k) => {
+      const [x, d] = SLOTS[ex.slot], row = ROWS[d < ROWS[1][0] ? 0 : 1];
+      const zf = this.Z(row[0]), yc = 2.2, wz = zf - 0.0;
+      const g = new THREE.PlaneGeometry(0.88, 1.1);
+      const uv = g.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setX(i, (k + uv.getX(i)) / n);
+      const pl = addMesh(a, g, mat, x, yc, wz - 0.026, NC);
+      pl.rotation.y = Math.PI;
+      const rot = (o) => { o.rotation.y = Math.PI / 2; return o; };
+      rot(addMesh(a, G.plateMat, matM, x, yc, wz - 0.012, NC));
+      for (const sx of [-1, 1]) rot(addMesh(a, G.frV, gold, x + sx * 0.57, yc, wz - 0.03, NC));
+      for (const sy of [-1, 1]) rot(addMesh(a, G.frH, gold, x, yc + sy * 0.68, wz - 0.03, NC));
+      rot(addMesh(a, G.picArm, brass, x, yc + 0.86, wz - 0.08, NC));
+      rot(addMesh(a, G.picBar, brass, x, yc + 0.86, wz - 0.17, NC));
+      rot(addMesh(a, G.picGlow, glowM, x, yc + 0.832, wz - 0.17, NC));
+    });
+  }
+
+  // Ground-floor PC room (R2): desk against the outer wall, classification poster above it.
+  _buildPCRoom() {
+    const z = this.Z(ROWC[1]);
+    buildPC(this, W / 2 - 0.62, 0, z, -Math.PI / 2, 'down');
+    const tex = posterTexture();
+    const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.22, roughness: 0.8 }));
+    mat.userData.ownTexture = tex;
+    const p = addMesh(this.group, new THREE.PlaneGeometry(2.3, 1.44), mat, W / 2 - 0.03, 2.35, z + 1.6, NC);
+    p.rotation.y = -Math.PI / 2;
+    addMesh(this.arch, geo().boardFrame, M.gilt(), W / 2 - 0.015, 2.35, z + 1.6, NC).scale.set(1, 0.9, 0.96);
+  }
+  updatePCs(n, total) { this.pcs.forEach((pc) => drawPC(pc, n, total)); }
+
+  // Key pedestal in front of the upper floor: the key rises into its glass bell once every exhibit
+  // explanation has been viewed; the bell lifts and the key can be taken (left click).
+  _buildKey() {
+    const G = geo(), z = this.Z(KEY_D), grp = this.group;
+    addMesh(this.arch, G.keyPed, M.marble(), 0, 0, z);
+    addMesh(this.arch, G.cushion, M.paint(0x4a0c12, 0.95, 0), 0, 1.035, z);
+    const jar = new THREE.Group();
+    jar.position.set(0, 1.07, z);
+    const glass = M.glass(0xdff4ff, 0.14);
+    const top = new THREE.Mesh(G.jar, glass); top.position.y = 0.4; top.userData.sharedGeo = true;
+    const wallJ = new THREE.Mesh(G.jarWall, glass); wallJ.position.y = 0.2; wallJ.userData.sharedGeo = true;
+    const knob = new THREE.Mesh(UNIT.sphere, M.brass()); knob.position.y = 0.76; knob.scale.setScalar(0.045);
+    jar.add(top, wallJ, knob);
+    grp.add(jar);
+    this.jar = jar;
+    // The key itself: ornate brass bow (ring + quatrefoil), shaft, collar and bit.
+    const k = new THREE.Group();
+    const brass = M.brass();
+    const kg = new THREE.Group();
+    kg.add(part(new THREE.TorusGeometry(0.07, 0.016, 10, 28), brass, 0, 0.2, 0, 1, 1, 1));
+    for (let q = 0; q < 4; q++) { const a = q * Math.PI / 2; kg.add(part(new THREE.TorusGeometry(0.03, 0.009, 8, 18), brass, Math.cos(a) * 0.07, 0.2 + Math.sin(a) * 0.07, 0, 1, 1, 1)); }
+    kg.add(part(UNIT.cyl, brass, 0, 0.0, 0, 0.014, 0.3, 0.014));
+    kg.add(part(UNIT.cyl, brass, 0, 0.12, 0, 0.024, 0.03, 0.024));
+    kg.add(part(UNIT.box, brass, 0.035, -0.11, 0, 0.06, 0.05, 0.012));
+    kg.add(part(UNIT.box, brass, 0.03, -0.05, 0, 0.05, 0.025, 0.012));
+    k.add(bake(kg));
+    const glowMat = this.own(new THREE.MeshBasicMaterial({ color: 0xffc870, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), glowMat);
+    halo.position.y = 0.08;
+    k.add(halo);
+    k.position.set(0, 0.7, z);
+    k.visible = false;
+    grp.add(k);
+    this.key = k; this.keyGlow = glowMat;
+    this.colliders.push(box(-0.42, 0.42, z - 0.42, z + 0.42));
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.0, 0.9), hitMat);
+    hit.position.set(0, 1.35, z);
+    hit.userData.interact = { type: 'key', room: this };
+    hit.visible = true;
+    grp.add(hit);
+    this.keyHit = hit;
+    this.hits.push(hit);
+  }
+  revealKey() { if (this.keyState !== 'hidden') return; this.keyState = 'rising'; this.keyT = 0; this.key.visible = true; }
+  takeKey() {
+    if (this.keyState !== 'shown') return false;
+    this.keyState = 'taken'; this.key.visible = false;
+    this.anchorMat.emissive.setHex(0x20ff60); this.anchorMat.emissiveIntensity = 3;
+    this.ringGlow.color.setHex(0x6bff9a);
+    return true;
+  }
+
+  // Hook anchor: a steel cross-beam over the balustrade with a hanging ring in an electromagnetic clamp
+  // (red lamp = locked until the key is taken).
+  _buildAnchor() {
+    const G = geo(), z = this.Z(ANCHOR.d), y = ANCHOR.y, grp = this.group;
+    const steel = M.metal(0x2c3136, 0.38);
+    addMesh(this.arch, boxG(CW, 0.34, 0.26, 2), steel, 0, H - 0.9, z, NC);
+    addMesh(this.arch, boxG(0.06, H - 0.9 - y - 0.2, 0.06, 1), steel, 0, (H - 0.9 + y + 0.2) / 2, z, NC);
+    addMesh(this.arch, G.clamp, steel, 0, y + 0.42, z, NC);
+    this.anchorMat = this.own(ownGlow(0xff2020, 2.5));
+    addMesh(grp, simple('clampLamp', () => new THREE.SphereGeometry(0.055, 12, 8)), this.anchorMat, 0, y + 0.42, z + 0.19, NC);
+    const ring = addMesh(grp, G.ringAnchor, M.brass(), 0, y, z, NC);
+    ring.rotation.y = Math.PI / 2;
+    this.ringGlow = this.own(new THREE.MeshBasicMaterial({ color: 0xff5040, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const halo = addMesh(grp, simple('ringHalo', () => new THREE.TorusGeometry(0.3, 0.1, 8, 32)), this.ringGlow, 0, y, z, NC);
+    halo.rotation.y = Math.PI / 2;
+    const hit = addMesh(grp, G.anchorHit, hitMat, 0, y, z, NC);
+    const room = this;
+    hit.userData.anchor = {
+      room, ring: V(0, y, z),
+      ready: () => room.keyState === 'taken',
+      // Swing path: up over the balustrade, down onto the upper floor.
+      path: (from) => ({ ctrl: V(from.x * 0.3, H - 0.6, z - 0.15), end: V(0, UP, room.Z(LANDING_D)) }),
+      canFire: (p) => Math.abs(p.x) < CX - 0.2 && -p.z + room.z0 > ST && -p.z + room.z0 < MZ,
+    };
+    this.anchors.push(hit);
+  }
+
+  // Section 0: the teacher's service door in the vestibule wall (opens once, for his exit).
+  _buildServiceDoor() {
+    const z = this.Z(3.6), x = -W / 2;
+    const frame = M.paint(0x2a1a10, 0.5, 0.1);
+    addMesh(this.arch, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z - 0.56, NC);
+    addMesh(this.arch, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z + 0.56, NC);
+    addMesh(this.arch, boxG(0.12, 0.1, 1.22, 1), frame, x + 0.05, 2.36, z, NC);
+    const voidG = new THREE.PlaneGeometry(1.0, 2.28).rotateY(Math.PI / 2);
+    addMesh(this.arch, voidG, M.basicGlow(0x020202), x + 0.006, 1.14, z, NC);
+    const pivot = new THREE.Group();
+    pivot.position.set(x + 0.04, 0, z + 0.52);
+    const leaf = new THREE.Mesh(UNIT.box, M.wood());
+    leaf.scale.set(0.05, 2.28, 1.02); leaf.position.set(0, 1.14, -0.51);
+    const knob = new THREE.Mesh(UNIT.sphere, M.brass()); knob.scale.setScalar(0.035); knob.position.set(0.05, 1.0, -0.92);
+    pivot.add(leaf, knob);
+    const tex = textTexture([{ text: 'للموظفين فقط', size: 70, weight: 900, color: '#f2ead6' }], { w: 512, h: 128, border: null, bg: 'rgba(60,10,10,0.95)' });
+    const sm = this.own(new THREE.MeshBasicMaterial({ map: tex })); sm.userData.ownTexture = tex;
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.15), sm);
+    sign.position.set(0.03, 1.7, -0.51); sign.rotation.y = Math.PI / 2;
+    pivot.add(sign);
+    this.group.add(pivot);
+    this.serviceDoor = { pivot, t: 0, want: 0, pos: V(x + 0.6, 0, z), out: V(x - 1.2, 0, z) };
+  }
+  openService(on) { if (this.serviceDoor) this.serviceDoor.want = on ? 1 : 0; }
 
   // Dissection layers: 0 = exoskeleton, 1 = translucent shell + organs, 2 = organs only.
   setLayer(ex, layer) {
@@ -463,47 +950,43 @@ class Room {
   }
   setXray(on) { this.exhibits.forEach((e) => { if (e.layer !== 2) this.setLayer(e, on ? 1 : 0); }); }
 
-  // ----- state changes -----
+  // ----- state -----
   markViewed(ex) {
     if (ex.viewed) return false;
     ex.viewed = true;
-    if (this.exhibits.every((e) => e.viewed) && this.quizState === 'locked') this.quizState = 'ready';
+    if (this.allViewed && this.quizState === 'locked') this.quizState = 'ready';
     this.drawScreen();
     return true;
   }
   get allViewed() { return this.exhibits.every((e) => e.viewed); }
+  get viewedCount() { return this.exhibits.filter((e) => e.viewed).length; }
   setSolved() { this.quizState = 'solved'; this.drawScreen(); }
   resetQuiz() { if (this.quizState === 'solved') this.quizState = this.allViewed ? 'ready' : 'locked'; this.drawScreen(); }
-
-  openDoor() { this.doorState = 'opening'; this.doorT = 0; this.lockMat.emissive.setHex(0xffb000); }
-  closeDoorInstant() {
-    this.doorState = 'locked'; this.doorT = 0; this.lockMat.emissive.setHex(0xff2020);
-    this.leaves.forEach((l) => { l.position.x = l.userData.base; });
-    if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider);
-  }
-  slamDoor() { this.doorState = 'slam'; this.slamT = 0; }
-  seal() { if (!this.shutter || this.sealed) return; this.sealed = true; this.sealT = 0; this.rubble.visible = true; this.colliders.push(box(-DOOR_W / 2, DOOR_W / 2, this.z0 - 0.6, this.z0 + 0.1, { seal: true })); }
 
   update(dt, t) {
     for (const e of this.exhibits) if (e.spin) e.turntable.rotation.y += dt * 0.25;
     for (const l of this.lamps) if (l.flicker) l.mat.emissiveIntensity = l.base * (Math.sin(t * 13 + this.index) > 0.93 || Math.sin(t * 2.7) > 0.985 ? 0.15 : 1);
-    if (this.doorState === 'opening') {
-      this.doorT = Math.min(1, this.doorT + dt / DOOR.OPEN_TIME);
-      const k = easeOutCubic(this.doorT);
-      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * k * (DOOR_W / 2 + 0.05); });
-      if (this.doorT > 0.8) { const i = this.colliders.indexOf(this.doorCollider); if (i >= 0) this.colliders.splice(i, 1); }
-      if (this.doorT >= 1) { this.doorState = 'open'; this.lockMat.emissive.setHex(0x20ff60); }
-    } else if (this.doorState === 'slam') {
-      this.slamT = Math.min(1, this.slamT + dt / DOOR.SEAL_TIME);
-      const k = easeInCubic(this.slamT);
-      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * (1 - k) * (DOOR_W / 2 + 0.05); });
-      if (this.slamT >= 1) { this.doorState = 'sealed'; this.lockMat.emissive.setHex(0xff2020); if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider); }
+    this._updateDoor(dt);
+    this._updateSeal(dt);
+    // Key reveal: rises out of the plinth into the bell, the bell lifts away; idle hover + glow.
+    if (this.keyState === 'rising') {
+      this.keyT = Math.min(1, this.keyT + dt / 2.4);
+      const k = easeOutCubic(this.keyT);
+      this.key.position.y = 0.7 + 0.62 * k;
+      this.jar.position.y = 1.07 + 0.75 * easeInCubic(clamp((this.keyT - 0.35) / 0.65, 0, 1));
+      this.keyGlow.opacity = 0.5 * k;
+      if (this.keyT >= 1) this.keyState = 'shown';
     }
-    if (this.shutter && this.sealed && this.sealT < 1) {
-      this.sealT = Math.min(1, this.sealT + dt / DOOR.SEAL_TIME);
-      const k = easeOutBounce(this.sealT);
-      this.shutter.position.y = lerpN(DOOR_H + 1.9, DOOR_H / 2 + 0.05, k);
-      this.rubble.scale.y = Math.max(0.01, easeOutCubic(Math.min(1, this.sealT * 1.2)));
+    if (this.keyState === 'shown') {
+      this.key.position.y = 1.32 + Math.sin(t * 2) * 0.03;
+      this.keyGlow.opacity = 0.38 + 0.14 * Math.sin(t * 3.4);
+    }
+    if (this.keyState === 'rising' || this.keyState === 'shown') this.key.rotation.y += dt * 1.2;
+    this.ringGlow.opacity = this.keyState === 'taken' ? 0.4 + 0.3 * Math.sin(t * 4) : 0.18 + 0.08 * Math.sin(t * 2);
+    const sd = this.serviceDoor;
+    if (sd && sd.t !== sd.want) {
+      sd.t = sd.want > sd.t ? Math.min(1, sd.t + dt * 1.6) : Math.max(0, sd.t - dt * 2.2);
+      sd.pivot.rotation.y = -easeOutCubic(sd.t) * 1.7;
     }
   }
 
@@ -513,7 +996,177 @@ class Room {
     this.group.removeFromParent();
   }
 }
-const lerpN = (a, b, t) => a + (b - a) * t;
+Object.assign(Room.prototype, DoorMixin);
+
+// ---------- Final hall (arena) ----------
+// A 28 x 34 m great hall, 12 m high: grand stair down from the last upper floor, four fluted columns
+// with hook rings, a broken skylight letting a moonbeam in, the exit door to the street at the far end.
+const AW = ARENA.W, AD = ARENA.D, AH = ARENA.H;
+const COLS = [[-6.5, 14], [6.5, 14], [-6.5, 26], [6.5, 26]];
+class Arena {
+  constructor() {
+    this.index = ROOM.COUNT;
+    this.arena = true;
+    this.z0 = -ROOM.COUNT * D;
+    this.z1 = this.z0 - AD;
+    this.zc = (this.z0 + this.z1) / 2;
+    this.base = UP;
+    this.group = new THREE.Group();
+    this.group.name = 'arena';
+    this.colliders = []; this.hits = []; this.anchors = []; this.exhibits = []; this.lamps = []; this.ownMats = []; this.pcs = [];
+    this.def = { title: 'القاعة الكبرى', accent: 0xff6b5a, exhibits: [] };
+    this._build();
+  }
+  own(m) { this.ownMats.push(m); return m; }
+  Z(d) { return this.z0 - d; }
+
+  _build() {
+    const a = this.arch = new THREE.Group(), Z = (d) => this.Z(d), z0 = this.z0, z1 = this.z1, grp = this.group;
+    const wallM = M.damask(), stone = M.travertine();
+    addMesh(a, floorG(AW, AD), M.marbleFloor(), 0, 0, this.zc, NC);
+    stairs(a, z0, AW);
+    // Ceiling with a broken skylight (frame + night sky + hanging shards).
+    const sk = [-5, 5, 12, 22];
+    addMesh(a, ceilG(AW, sk[2]), M.ceiling(), 0, AH, Z(sk[2] / 2), NC);
+    addMesh(a, ceilG(AW, AD - sk[3]), M.ceiling(), 0, AH, Z((sk[3] + AD) / 2), NC);
+    for (const s of [-1, 1]) addMesh(a, ceilG(AW / 2 - 5, sk[3] - sk[2]), M.ceiling(), s * (5 + (AW / 2 - 5) / 2), AH, Z((sk[2] + sk[3]) / 2), NC);
+    const skyM = this.own(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.07, 0.13) }));
+    addMesh(a, new THREE.PlaneGeometry(10, 10).rotateX(Math.PI / 2), skyM, 0, AH + 1.2, Z(17), NC);
+    const steel = M.metal(0x1c1f22, 0.45);
+    for (const x of [-5, -1.7, 1.7, 5]) addMesh(a, boxG(0.18, 0.3, 10, 2), steel, x, AH + 0.1, Z(17), NC);
+    for (const d of [12, 15.3, 18.7, 22]) addMesh(a, boxG(10, 0.3, 0.18, 2), steel, 0, AH + 0.1, Z(d), NC);
+    for (const s of [-1, 1]) addMesh(a, boxG(0.3, 1.4, 10.3, 2), stone, s * 5.15, AH + 0.6, Z(17), NC);
+    for (const s of [-1, 1]) addMesh(a, boxG(10.3, 1.4, 0.3, 2), stone, 0, AH + 0.6, Z(s < 0 ? 11.85 : 22.15), NC);
+    const shardM = M.glass(0xbfdfff, 0.22);
+    for (let i = 0; i < 9; i++) {
+      const g = new THREE.BufferGeometry();
+      const L = 0.5 + Math.random() * 1.1, w = 0.25 + Math.random() * 0.4;
+      g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, w, 0, 0, w * 0.4, -L, 0], 3));
+      g.computeVertexNormals();
+      const m = addMesh(a, g, shardM, -4 + Math.random() * 8, AH - 0.05, Z(12.6 + Math.random() * 8.8), NC);
+      m.rotation.set(0, Math.random() * Math.PI, (Math.random() - 0.5) * 0.4);
+    }
+    // Walls.
+    for (const s of [-1, 1]) addMesh(a, boxG(WALL, AH, AD), wallM, s * (AW / 2 + HALF), AH / 2, this.zc, NC);
+    this.colliders.push(box(-AW / 2 - WALL, -AW / 2, z1, z0, { wall: true }), box(AW / 2, AW / 2 + WALL, z1, z0, { wall: true }));
+    const segW = (AW - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
+    for (const [zf, y0] of [[z0 - HALF / 2, UP], [z1 + HALF / 2, 0]]) {
+      for (const s of [-1, 1]) addMesh(a, boxG(segW, AH, HALF), wallM, s * segX, AH / 2, zf, NC);
+      addMesh(a, boxG(DOOR_W, AH - y0 - DOOR_H, HALF), wallM, 0, (y0 + DOOR_H + AH) / 2, zf, NC);
+    }
+    for (const zz of [z0, z1]) this.colliders.push(box(-AW / 2, -DOOR_W / 2, zz - HALF, zz + HALF, { wall: true }), box(DOOR_W / 2, AW / 2, zz - HALF, zz + HALF, { wall: true }));
+    this._buildShutter(z0 - HALF / 2, UP);
+    // Finishes: dado, crown, cove, pilasters every 4 m.
+    for (const s of [-1, 1]) {
+      wallRun(a, s * AW / 2, Z((ST + AD) / 2), AD - ST, -s, 0, 0, AH, { top: false });
+      wallRun(a, s * AW / 2, this.zc, AD, -s, 0, 0, AH, { low: false });
+      for (let d = ST + 1.5; d < AD - 1; d += 4) pilaster(a, this.colliders, s * AW / 2, -s, Z(d));
+      wallRun(a, s * (DOOR_W / 2 + segW / 2), z1 + HALF, segW, 0, 1, 0, AH, { top: false });
+      wallRun(a, s * (DOOR_W / 2 + segW / 2), z0 - HALF, segW, 0, -1, UP, AH, { top: false });
+    }
+    wallRun(a, 0, z1 + HALF, AW, 0, 1, 0, AH, { low: false });
+    wallRun(a, 0, z0 - HALF, AW, 0, -1, UP, AH, { low: false });
+    architrave(a, z1 + HALF, 1, 0);
+    architrave(a, z0 - HALF, -1, UP);
+    // Fluted columns with bronze bands holding the hook rings (facing the hall centre).
+    const colG = simple('arenaCol', () => ridge(lathe([[0.66, 0], [0.62, AH * 0.5], [0.56, AH - 0.9]], { alongZ: false, segments: 40, samples: 12 }), 20, 0.035));
+    const capG = simple('arenaCap', () => lathe([[0.56, 0], [0.7, 0.4], [0.85, 0.7], [0.85, 0.9]], { alongZ: false, segments: 32, samples: 8 }));
+    const baseG = simple('arenaBase', () => lathe([[0.95, 0], [0.95, 0.3], [0.78, 0.42], [0.74, 0.6], [0.66, 0.66]], { alongZ: false, segments: 32, samples: 10 }));
+    const bandG = simple('arenaBand', () => new THREE.CylinderGeometry(0.66, 0.66, 0.28, 32));
+    for (const [x, d] of COLS) {
+      const z = Z(d);
+      addMesh(a, baseG, stone, x, 0, z);
+      addMesh(a, colG, stone, x, 0.66, z);
+      addMesh(a, capG, stone, x, AH - 0.9 + 0.66 - 0.66, z).position.y = AH - 0.9;
+      addMesh(a, bandG, M.bronze(), x, 6.3, z, NC);
+      this.colliders.push(box(x - 0.85, x + 0.85, z - 0.85, z + 0.85));
+      const s = -Math.sign(x), rx = x + s * 0.86;
+      const ring = addMesh(grp, geo().ringAnchor, M.brass(), rx, 6.5, z, NC);
+      ring.rotation.y = Math.PI / 2;
+      const glow = this.own(new THREE.MeshBasicMaterial({ color: 0x6bff9a, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }));
+      addMesh(grp, simple('ringHalo', () => new THREE.TorusGeometry(0.3, 0.1, 8, 32)), glow, rx, 6.5, z, NC).rotation.y = Math.PI / 2;
+      addMesh(this.arch, boxG(0.5, 0.12, 0.12, 1), M.bronze(), x + s * 0.55, 6.5, z, NC);
+      this.lamps.push({ glow });
+      const hit = addMesh(grp, geo().anchorHit, hitMat, rx, 6.5, z, NC);
+      const col = V(x, 0, z);
+      hit.userData.anchor = {
+        room: this, ring: V(rx, 6.5, z), ready: () => true, canFire: () => true,
+        // Swing to the column: land beside it on the side facing the player.
+        path: (from) => {
+          const dir = V(from.x - col.x, 0, from.z - col.z);
+          if (dir.lengthSq() < 0.01) dir.set(s, 0, 0);
+          dir.normalize();
+          const end = col.clone().addScaledVector(dir, 1.6);
+          return { ctrl: V((from.x + rx) / 2, 4.6, (from.z + z) / 2), end };
+        },
+      };
+      this.anchors.push(hit);
+    }
+    // Fallen ceiling debris around the skylight.
+    const rock = M.rock();
+    for (let i = 0; i < 18; i++) {
+      const r = 0.2 + Math.random() * 0.55, m = addMesh(a, geo().rubble, rock, (Math.random() - 0.5) * 12, r * 0.5, Z(13 + Math.random() * 8));
+      m.scale.set(r * 1.3, r * 0.7, r); m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    }
+    // Exit door (to the street) + green exit sign.
+    const d = bronzeDoor(this, z1, 0, { exit: true });
+    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider });
+    this.lockMat.emissive.setHex(0xff2020);
+    this.doorT = 0; this.doorState = 'locked';
+    const tex = textTexture([{ text: 'مَخرج ←', size: 90, color: '#4dff9a', weight: 900 }], { w: 512, h: 160, border: '#4dff9a', bg: 'rgba(0,20,8,0.95)' });
+    const em = this.own(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })); em.userData.ownTexture = tex;
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.44), em);
+    sign.position.set(0, DOOR_H + 0.27, z1 + HALF + 0.24);
+    grp.add(sign);
+    // Steel beam held in the roof: drops during the collapse (the teacher's death).
+    const beam = new THREE.Group();
+    const bm = new THREE.Group();
+    const rust = M.metal(0x3a2a20, 0.6);
+    bm.add(part(UNIT.box, rust, 0, 0, 0, 0.16, 0.6, 6.5), part(UNIT.box, rust, 0, 0.27, 0, 0.42, 0.06, 6.5), part(UNIT.box, rust, 0, -0.27, 0, 0.42, 0.06, 6.5));
+    beam.add(bake(bm));
+    beam.visible = false;
+    grp.add(beam);
+    this.beam = { obj: beam, t: -1 };
+    grp.add(bakeStatic(a));
+    this.arch = null;
+  }
+
+  // Spotlight pool for the hall: moonbeam through the skylight (shadow caster), column pools, exit, stairs.
+  focusSpots(spots, alarm) {
+    const Z = (d) => this.Z(d);
+    const set = (s, p, t, i, ang, col, dist = 34) => { s.position.copy(p); s.target.position.copy(t); s.userData.base = s.intensity = i; s.angle = ang; s.color.setHex(col); s.distance = dist; s.penumbra = 0.6; s.decay = 2; };
+    set(spots[0], V(0, AH + 1, Z(17)), V(0.6, 0, Z(17.6)), 95, 0.4, 0x9db4ff);
+    COLS.forEach(([x, d], k) => set(spots[1 + k], V(x * 0.45, AH - 0.4, Z(d) + 2.6), V(x, 3.4, Z(d)), 70, 0.42, 0xffd9a8));
+    set(spots[5], V(0, AH - 0.5, this.z1 + 5), V(0, 1.5, this.z1), 55, 0.45, 0xcfe0ff);
+    set(spots[6], V(0, AH - 0.5, Z(1.5)), V(0, 0, Z(9)), 45, 0.75, 0xffe2b8);
+    alarm.position.set(0, AH - 1, Z(17));
+  }
+
+  dropBeam(x, z) { const b = this.beam; b.obj.visible = true; b.t = 0; b.x = x; b.z = z; b.obj.position.set(x, AH - 0.3, z); b.obj.rotation.set(0, 0.5, 0); }
+  get beamLanded() { return this.beam.t >= 1; }
+
+  update(dt, t) {
+    this._updateDoor(dt);
+    this._updateSeal(dt);
+    for (const l of this.lamps) l.glow.opacity = 0.35 + 0.2 * Math.sin(t * 3 + l.glow.id);
+    const b = this.beam;
+    if (b.t >= 0 && b.t < 1) {
+      b.t = Math.min(1, b.t + dt / 0.62);
+      const k = b.t * b.t;
+      b.obj.position.y = lerpN(AH - 0.3, 0.34, k);
+      b.obj.rotation.z = 0.45 * k;
+      b.obj.rotation.x = 0.12 * k;
+    }
+  }
+
+  dispose() {
+    disposeTree(this.group);
+    this.ownMats.forEach((m) => { if (m.userData.ownTexture) m.userData.ownTexture.dispose(); m.dispose(); });
+    this.group.removeFromParent();
+  }
+}
+Object.assign(Arena.prototype, DoorMixin);
+
 const HEART = M.glow(0xff1e3c, 2.0); // shared with buildOrgans' heart + ostia
 
 // ---------- Gallery manager ----------
@@ -522,14 +1175,11 @@ export class Gallery {
   constructor(engine) {
     this.engine = engine;
     this.scene = engine.scene;
-    this.rooms = new Map();
-    this.front = null;        // approach district (in front of the entrance)
-    this.exterior = null;     // escape district (behind the last room)
-    this.outdoorTown = null;  // district whose lamps currently own the spotlight pool
+    this.rooms = new Map();    // sections 0..COUNT-1 + the arena at COUNT
+    this.front = null;         // approach district (in front of the entrance)
+    this.exterior = null;      // escape district (behind the arena)
+    this.outdoorTown = null;   // district whose lamps currently own the spotlight pool
     this.quality = null;
-    // Fixed light rig.
-    // Indoors the hemisphere light is the bounce fill (the gallery PMREM is kept dim so glossy
-    // marble/bronze mirror a dark hall); outdoors it is the night-sky fill.
     this.hemi = new THREE.HemisphereLight(HEMI_IN.sky, HEMI_IN.ground, HEMI_IN.intensity);
     this.scene.add(this.hemi);
     this.spots = [];
@@ -537,27 +1187,27 @@ export class Gallery {
       const s = new THREE.SpotLight(0xfff0dc, 0, 18, 0.42, 0.65, 2);
       s.shadow.bias = -0.0004; s.shadow.normalBias = 0.02;
       s.shadow.camera.near = 0.3;
-      s.shadow.radius = 3.5;          // soft PCF penumbra (Vogel disk)
-      s.userData = { want: null, lamp: null, k: 0 };
+      s.shadow.radius = 3.5;
+      s.userData = { want: null, lamp: null, k: 0, base: 0 };
       this.scene.add(s, s.target);
       this.spots.push(s);
     }
     this.alarm = new THREE.PointLight(0xff1010, 0, 22, 1.6);
     this.scene.add(this.alarm);
-    // Moonlight: cool key light outdoors; its shadow frustum follows the player (high preset only).
+    // The teacher's lantern (part of the fixed rig so its appearance never recompiles shaders).
+    this.lantern = new THREE.PointLight(0xffb066, 0, 7, 2);
+    this.scene.add(this.lantern);
     this.moon = new THREE.DirectionalLight(0x9db4ff, 0);
     const sc = this.moon.shadow.camera;
     sc.left = -34; sc.right = 34; sc.top = 34; sc.bottom = -34; sc.near = 1; sc.far = 150;
     this.moon.shadow.bias = -0.0004; this.moon.shadow.normalBias = 0.05; this.moon.shadow.radius = 2.5;
-    // Moon shadow pass draws layer 0 only (the static street): the monster (layer 1) casts from the
-    // lamps and the flashlight, so the big moon map stays cached during the chase. Layer 2 is a flag
-    // that makes three.js use these shadow-camera layers instead of the main camera's.
     this.moon.shadow.camera.layers.set(0); this.moon.shadow.camera.layers.enable(2);
     this.scene.add(this.moon, this.moon.target);
     this.current = 0;
     this.assignT = 0;
     this.casters = null;      // monster segment positions while it is out (set by main each frame)
     this.debris = false;      // rock debris still moving (set by main each frame)
+    this.flicker = 0;         // 0..1: lights stutter as the monster draws near (indoors)
   }
 
   applyQuality(q) {
@@ -574,26 +1224,22 @@ export class Gallery {
   }
 
   room(i) { return this.rooms.get(i); }
+  get arena() { return this.rooms.get(ROOM.COUNT); }
 
   ensure(i) {
     if (i < 0) { if (!this.front) { this.front = new Town(true); this.scene.add(this.front.group); } return this.front; }
-    if (i >= ROOM.COUNT) { if (!this.exterior) { this.exterior = new Town(false); this.scene.add(this.exterior.group); } return this.exterior; }
-    if (!this.rooms.has(i)) { const r = new Room(i, this); this.rooms.set(i, r); this.scene.add(r.group); }
+    if (i > ROOM.COUNT) { if (!this.exterior) { this.exterior = new Town(false); this.scene.add(this.exterior.group); } return this.exterior; }
+    if (!this.rooms.has(i)) { const r = i === ROOM.COUNT ? new Arena() : new Room(i); this.rooms.set(i, r); this.scene.add(r.group); }
     return this.rooms.get(i);
   }
 
-  disposeRoom(i) {
-    const r = this.rooms.get(i);
-    if (r) { r.dispose(); this.rooms.delete(i); }
-  }
-
+  disposeRoom(i) { const r = this.rooms.get(i); if (r) { r.dispose(); this.rooms.delete(i); } }
   disposeFront() {
     if (!this.front) return;
     if (this.outdoorTown === this.front) this.outdoorTown = null;
     this.front.dispose(); this.front = null;
   }
 
-  // Night street lighting: moon + sky fill on, spot pool handed to the nearest lamps.
   setOutdoor(town) {
     this.outdoorTown = town;
     this.hemi.color.setHex(0x3a4560); this.hemi.groundColor.setHex(0x1a1410); this.hemi.intensity = 0.32;
@@ -603,7 +1249,6 @@ export class Gallery {
     this.spots.forEach((s) => { s.intensity = 0; s.userData.want = null; s.userData.lamp = null; s.userData.k = 0; });
     this.assignT = 0;
   }
-  // Back inside: gallery fill, moon off (its shadow map stops updating), spots back on exhibits.
   setIndoor(i) {
     this.outdoorTown = null;
     this.hemi.color.setHex(HEMI_IN.sky); this.hemi.groundColor.setHex(HEMI_IN.ground); this.hemi.intensity = HEMI_IN.intensity;
@@ -620,30 +1265,28 @@ export class Gallery {
     this.outdoorTown = null;
   }
 
-  // Point the spotlight pool at the current room's exhibits/terminal/door (+ spill into next).
+  // Point the spotlight pool at the current section: 3 exhibit rooms, quiz board, door, key, corridor.
   focus(i) {
     this.current = i;
     const r = this.rooms.get(i);
-    this.spots.forEach((s) => { s.intensity = 0; s.distance = 18; s.penumbra = 0.65; s.decay = 2; });
+    this.spots.forEach((s) => { s.intensity = 0; s.userData.base = 0; s.distance = 18; s.penumbra = 0.65; s.decay = 2; });
     if (!r) return;
-    let k = 0;
-    const order = [...r.exhibits];
-    order.forEach((e) => {
-      const s = this.spots[k++];
-      s.position.copy(e.light); s.target.position.copy(e.target);
-      s.intensity = 42; s.angle = 0.36; s.color.setHex(0xfff0dc);
-    });
-    const tz = r.z0 - TERMINAL[1];
-    let s = this.spots[k++];
-    s.position.set(TERMINAL[0], H - 0.3, tz + 2.4); s.target.position.set(TERMINAL[0], 1.2, tz); s.intensity = 22; s.angle = 0.4; s.color.setHex(0xffd8a0);
-    s = this.spots[k++];
-    s.position.set(0, H - 0.4, r.z1 + 3.2); s.target.position.set(0, 1.4, r.z1); s.intensity = 32; s.angle = 0.5; s.color.setHex(0xcfe0ff);
-    if (k < this.spots.length) {
-      s = this.spots[k++];
-      s.position.set(0, H - 0.4, r.z1 - 2); s.target.position.set(0, 0, r.z1 - 8); s.intensity = 14; s.angle = 0.7; s.color.setHex(0xa0c0ff);
+    if (r.arena) { r.focusSpots(this.spots, this.alarm); return; }
+    const Z = (d) => r.Z(d);
+    const set = (k, p, t, i, ang, col) => { const s = this.spots[k]; s.position.copy(p); s.target.position.copy(t); s.userData.base = s.intensity = i; s.angle = ang; s.color.setHex(col); };
+    for (let k = 0; k < 3; k++) {
+      const e = r.exhibits[k];
+      if (e) set(k, e.light, e.target, 30, 0.44, 0xfff0dc);
+      else set(k, V(SLOTS[k][0], HS - 0.3, Z(SLOTS[k][1])), V(SLOTS[k][0] * 1.3, 0, Z(SLOTS[k][1])), 18, 0.7, 0xffe2c0);
     }
-    this.alarm.position.set(0, H - 0.6, r.zc);
+    const tz = Z(TERMINAL[1]);
+    set(3, V(TERMINAL[0], H - 0.4, tz + 2.2), V(TERMINAL[0], UP + 1.2, tz), 22, 0.4, 0xffd8a0);
+    set(4, V(0, H - 0.4, r.z1 + 3.0), V(0, UP + 1.4, r.z1), 32, 0.5, 0xcfe0ff);
+    set(5, V(0, H - 0.4, Z(KEY_D - 2.4)), V(0, 1.0, Z(KEY_D)), r.keyState === 'hidden' ? 9 : 36, 0.32, 0xffe6b0);
+    set(6, V(0, H - 0.5, Z(Math.max(1, ST - 1.5))), V(0, 0, Z(ST + 6)), 26, 0.72, 0xffe8c8);
+    this.alarm.position.set(0, H - 0.6, Z(22));
   }
+  keyLight(on) { const s = this.spots[5]; if (this.rooms.get(this.current)?.arena) return; s.userData.base = on ? 36 : 9; }
 
   // Outdoors: keep lamps that stay among the nearest, hand freed spots to newly-near lamps.
   _assignLamps(p) {
@@ -674,22 +1317,18 @@ export class Gallery {
           u.moved = true;
         }
       } else if (u.lamp !== null) u.k = Math.min(1, u.k + dt * 3);
-      // Sodium-lamp shimmer: a slight per-lamp mains flicker.
       const fl = 0.96 + 0.04 * Math.sin(t * 50 + i * 1.7) * Math.sin(t * 3.1 + i);
       s.intensity = u.lamp !== null ? ATMOS.LAMP_INTENSITY * u.k * fl : 0;
     }
-    // Facade floodlight (warm grazing light up the museum front).
     const f = this.spots[N], F = town.facadeLightWorld;
     f.position.copy(F.p); f.target.position.copy(F.t);
     f.intensity = town.collapseT >= 0 ? Math.max(0, 160 * (1 - town.collapseT / 2.5)) : 160;
     f.angle = 0.62; f.penumbra = 0.55; f.distance = 40; f.decay = 2; f.color.setHex(0xffd6a6);
-    // Lit gallery entrance seen through the open door during the approach.
     if (town.front && N + 1 < this.spots.length) {
       const e = this.spots[N + 1];
-      e.position.set(0, H - 0.4, -2.6); e.target.position.set(0, 0, -7.5);
+      e.position.set(0, 4.6, -2.6); e.target.position.set(0, 0, -7.5);
       e.intensity = 30; e.angle = 0.8; e.penumbra = 0.6; e.distance = 18; e.decay = 2; e.color.setHex(0xcfe0ff);
     }
-    // Moon shadow frustum tracks the player (snapped to 2 m to avoid shimmering edges).
     const mx = Math.round(p.x / 2) * 2, mz = Math.round(p.z / 2) * 2;
     const moonMoved = mx !== this.moon.target.position.x || mz !== this.moon.target.position.z;
     this.moon.target.position.set(mx, 0, mz);
@@ -697,11 +1336,8 @@ export class Gallery {
     this._shadowCache(N, town, moonMoved);
   }
 
-  // Shadow-map caching on the night street. Buildings, cars and lamps never move, so a lamp's
-  // shadow map is re-rendered only when the spot was handed to another lamp or a moving caster
-  // (the monster's body, falling debris, the collapsing facade) is inside its pool; the moon's map
-  // (which never sees the monster's layer) only when its frustum snaps or debris falls. Otherwise
-  // last frame's map is reused: a full shadow pass per light per frame saved. Indoors: auto-update.
+  // Shadow-map caching on the night street (see v4): a lamp's map is re-rendered only when it was
+  // handed to another lamp or a moving caster is inside its pool; the moon's only on frustum snaps / debris.
   _shadowCache(N, town, moonMoved) {
     this._shadowFrame = (this._shadowFrame || 0) + 1;
     const f = this._shadowFrame, segs = this.casters, busy = this.debris || (town.collapseT >= 0 && town.collapseT <= 7.5);
@@ -709,9 +1345,7 @@ export class Gallery {
       const s = this.spots[i], sh = s.shadow, u = s.userData;
       if (!s.castShadow) { u.moved = false; continue; }
       sh.autoUpdate = false;
-      let need = busy || !sh.map || u.moved || i >= N; // facade / entrance spots: keep live
-      // Monster inside this lamp's pool: refresh on alternate frames, staggered between lamps
-      // (a one-frame-old creature shadow is invisible, the halved cost is not).
+      let need = busy || !sh.map || u.moved || i >= N;
       if (!need && segs && s.intensity > 0 && ((f + i) & 1) === 0) {
         const r2 = (Math.tan(s.angle) * Math.max(1, s.position.y) + 3) ** 2, tx = s.target.position.x, tz = s.target.position.z;
         for (let k = 0; k < segs.length && !need; k += 2) need = (segs[k].x - tx) ** 2 + (segs[k].z - tz) ** 2 < r2;
@@ -726,13 +1360,17 @@ export class Gallery {
     }
   }
 
-  // Ground height / surface type under a world position (sidewalk curbs, plaza, gallery tiles).
+  // Ground height / surface under a world position (street curbs, stairs, the upper floor).
   groundAt(x, z) {
     for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.heightAt(x, z);
-    return 0;
+    if (z > 0) return 0;
+    const i = Math.floor(-z / D);
+    return i < ROOM.COUNT ? sectionGround(i, x, z) : arenaGround(x, z);
   }
   surfaceAt(x, z) {
     for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.surfaceAt(x, z);
+    const i = Math.floor(-z / D), d = -z - Math.min(i, ROOM.COUNT) * D;
+    if (i > 0 && d > LAND * 0.3 && d < ST && Math.abs(x) < 1.2) return 'carpet';
     return 'tile';
   }
 
@@ -743,25 +1381,22 @@ export class Gallery {
     if (this.front) out.push(...this.front.colliders);
     return out;
   }
+  hits() { const r = this.rooms.get(this.current); return r ? r.hits : []; }
+  anchors() { const r = this.rooms.get(this.current); return r ? r.anchors : []; }
+  updatePCs(n, total) { this.rooms.forEach((r) => r.updatePCs?.(n, total)); }
 
-  hits() {
-    const r = this.rooms.get(this.current);
-    return r ? r.hits : [];
-  }
-
-  // Occlusion by design: only the current room (+ the previous one while it is being torn down, + the
-  // next one once its door opens) and the district you can actually see are drawn / cast shadows.
+  // Only the current section (+ the previous one while it is torn down, + the next one once its door
+  // opens) and the district you can actually see are drawn.
   _cull() {
     const c = this.current, cur = this.rooms.get(c);
     const doorOpen = !!cur && cur.doorState !== 'locked';
     this.rooms.forEach((r, i) => { r.group.visible = i === c || i === c - 1 || (i === c + 1 && doorOpen); });
-    if (this.exterior) this.exterior.group.visible = c >= ROOM.COUNT || (c === ROOM.COUNT - 1 && doorOpen);
+    if (this.exterior) this.exterior.group.visible = c > ROOM.COUNT || (c === ROOM.COUNT && doorOpen);
     if (this.front) this.front.group.visible = c <= 0;
   }
 
   update(dt, t, playerPos) {
     LIFE_T.value = t;
-    // Dissection layers: the dorsal heart beats (lub-dub) in every opened specimen.
     const beat = Math.pow(Math.max(0, Math.sin(t * 7.2)), 10) + 0.55 * Math.pow(Math.max(0, Math.sin(t * 7.2 - 0.8)), 10);
     HEART.emissiveIntensity = 1.2 + 2.2 * beat;
     this._cull();
@@ -769,7 +1404,21 @@ export class Gallery {
     this.front?.update(dt, t);
     this.exterior?.update(dt, t);
     if (this.outdoorTown && playerPos) this._updateOutdoor(dt, t, playerPos);
+    else if (!this.outdoorTown) {
+      // Indoors: ease the key spot to its target, and let the lights stutter as the monster nears.
+      const fk = this.flicker;
+      this.spots.forEach((s, i) => {
+        let k = 1;
+        if (fk > 0.02) {
+          const n = Math.sin(t * 37 + i * 3.1) * Math.sin(t * 23.7 + i * 1.3) * Math.sin(t * 5.3 + i);
+          if (n > 1 - fk * 0.85) k = 0.12 + 0.3 * Math.random();
+          else k = 1 - fk * 0.25 * Math.random();
+        }
+        const want = s.userData.base * k;
+        s.intensity = i === 5 && fk <= 0.02 ? s.intensity + (want - s.intensity) * Math.min(1, dt * 2.5) : want;
+      });
+    }
   }
 }
 
-export { TERMINAL, SLOTS };
+export const LAYOUT = { TERMINAL, SLOTS, KEY_D, ANCHOR, LANDING_D, MZ, MZF, ST, LAND, CX, ROWC, UP, AH, AD, COLS };

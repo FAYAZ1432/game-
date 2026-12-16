@@ -26,7 +26,10 @@
   <div id="vignette"></div>
   <div id="alarm-overlay"></div>
   <div id="tension"></div>
+  <div id="hurt"></div>
   <div id="flash"></div>
+  <div id="letterbox"><i></i><i></i></div>
+  <div id="fade"></div>
 
   <!-- HUD -->
   <div id="hud" class="hidden">
@@ -40,52 +43,81 @@
       <button id="btn-settings" class="icon-btn" title="الإعدادات">⚙️</button>
       <span id="chip-flash" class="chip on" title="الكشاف (Q)">🔦</span>
       <span id="chip-xray" class="chip" title="الأشعة السينية (X)">🩻</span>
+      <span id="chip-knife" class="chip tool hidden" title="سكين التشريح">🔪</span>
+      <span id="chip-hook" class="chip tool hidden" title="خطاف التسلق">🪝</span>
+      <span id="chip-key" class="chip tool key hidden" title="مفتاح المرساة">🔑</span>
     </div>
     <div id="crosshair"><span></span></div>
+    <div id="sense"><i></i></div>
     <div id="interact-hint"></div>
-    <div id="chase-banner" class="hidden">اهرب! اضغط Shift للركض</div>
+    <div id="boss" class="hidden">
+      <div class="boss-name">المفصلي العملاق</div>
+      <div class="boss-bar"><div></div></div>
+    </div>
+    <aside id="abilities" class="hidden">
+      <div class="ab-head">قدراتك العلمية</div>
+      <ul id="ability-list"></ul>
+    </aside>
+    <div id="subtitle" class="hidden">
+      <b id="sub-name"></b>
+      <span id="sub-text"></span>
+      <small id="sub-skip">انقر للمتابعة</small>
+    </div>
     <div id="bottom-hud">
-      <div id="powers"></div>
+      <div id="hp" class="hidden" title="الصحة"><div></div></div>
       <div id="stamina" title="طاقة الركض"><div></div></div>
     </div>
     <div id="fps" class="hidden"></div>
     <div id="toast"></div>
   </div>
 
-  <!-- In-game phone (discoveries log) -->
+  <!-- In-game phone (F): discoveries with their properties, messages, and (in the final fight) abilities -->
   <aside id="phone" aria-hidden="true">
-    <div class="phone-notch"></div>
-    <div class="phone-status"><span id="phone-clock">--:--</span><span>📶 🔋</span></div>
-    <header class="phone-head">
-      <div class="phone-app">سجل المكتشفات</div>
-      <div id="phone-count">٠ / ٠</div>
-    </header>
-    <div id="phone-progress"><div></div></div>
-    <div class="phone-scroll">
-      <section id="phone-powers">
-        <div class="ph-sec">🧬 القدرات الدائمة المفعّلة <small>(1-4 للاستخدام · تُشحن ذاتياً)</small></div>
-        <div id="phone-power-grid"></div>
-        <ul id="phone-abilities"></ul>
-      </section>
-      <div class="ph-sec">📖 المكتشفات</div>
-      <ul id="phone-list"></ul>
+    <div class="ph-frame">
+      <span class="ph-key k1"></span><span class="ph-key k2"></span><span class="ph-key k3"></span>
+      <div class="ph-screen">
+        <div class="ph-island"><i></i></div>
+        <div class="ph-status">
+          <span id="phone-clock">--:--</span>
+          <span class="ph-icons"><i class="sig"><b></b><b></b><b></b><b></b></i><i class="bat"><b></b></i></span>
+        </div>
+        <header class="ph-head">
+          <button id="phone-back" class="ph-back hidden" aria-label="رجوع">‹</button>
+          <div>
+            <div class="ph-title" id="phone-title">سجل المفصليات</div>
+            <div class="ph-sub" id="phone-count">٠ / ٠</div>
+          </div>
+        </header>
+        <div id="phone-progress"><div></div></div>
+        <nav class="ph-tabs" id="phone-tabs">
+          <button data-tab="found" class="on">المكتشفات</button>
+          <button data-tab="msgs">الرسائل <em id="msg-badge" class="hidden"></em></button>
+          <button data-tab="powers" id="tab-powers" class="hidden">القدرات</button>
+        </nav>
+        <div class="ph-body">
+          <ul class="ph-page" id="phone-list"></ul>
+          <div class="ph-page hidden" id="phone-detail"></div>
+          <ul class="ph-page hidden" id="phone-msgs"></ul>
+          <ul class="ph-page hidden" id="phone-powers"></ul>
+        </div>
+        <div class="ph-foot">اضغط <kbd>F</kbd> للإغلاق</div>
+        <div class="ph-home"></div>
+      </div>
     </div>
-    <footer class="phone-foot">اضغط <kbd>F</kbd> للإغلاق</footer>
   </aside>
-  <div id="phone-ping" class="hidden">📱 اكتشاف جديد!</div>
+  <div id="phone-ping" class="hidden"></div>
 
   <!-- Title screen -->
   <section id="screen-title" class="screen">
     <div class="title-wrap">
       <div class="title-kicker">أحياء ١ · فصل المفصليات</div>
       <h1>معرض المفصليات<span>الهروب الأخير</span></h1>
-      <p class="title-lead">مفصليٌّ عملاق يطاردك إلى بوابة المعرض. عشر غرف مظلمة، عينات تشرّحها طبقةً طبقة لتكسب قدراتها، وأسئلة تفتح الأبواب… وشيء ضخم يستيقظ كلما فُتح باب.</p>
+      <p class="title-lead">مفصليٌّ عملاق يطاردك إلى بوابة المعرض. في الداخل ينتظرك أستاذ عجوز بسكين تشريح وخطاف تسلّق، وعشرة ممرات لا تُفتح أبوابها إلا بالفهم… ثم القاعة الكبرى.</p>
       <div class="controls-grid">
         <div><span dir="ltr"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>الحركة</span></div>
         <div><kbd>Shift</kbd><span>الركض (طاقة محدودة)</span></div>
-        <div><kbd>🖱️ يسار</kbd><span>التفاعل والتشريح</span></div>
-        <div><kbd>🖱️ تحريك</kbd><span>التلفت للخلف</span></div>
-        <div><span dir="ltr"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd></span><span>القدرات</span></div>
+        <div><kbd>🖱️ يسار</kbd><span>التفاعل · السكين · الخطاف</span></div>
+        <div><kbd>🖱️ تحريك</kbd><span>التلفت</span></div>
         <div><kbd>F</kbd><span>الجوال</span></div>
         <div><kbd>Q</kbd><span>الكشاف</span></div>
         <div><kbd>X</kbd><span>الأشعة السينية</span></div>
@@ -179,6 +211,34 @@
     </div>
   </section>
 
+  <!-- PC: arthropod database with a 3D viewer -->
+  <section id="screen-pc" class="screen hidden">
+    <div class="pc-window">
+      <div class="pc-titlebar">
+        <span class="pc-dots"><i></i><i></i><i></i></span>
+        <span class="pc-title">قاعدة بيانات المفصليات · أحياء ١</span>
+        <button id="btn-pc-close" class="pc-x" title="إغلاق">✕</button>
+      </div>
+      <div class="pc-body">
+        <aside class="pc-side">
+          <div class="pc-count" id="pc-count"></div>
+          <ul id="pc-list"></ul>
+        </aside>
+        <main class="pc-main">
+          <div class="pc-view">
+            <canvas id="pc-canvas"></canvas>
+            <div class="pc-tools">
+              <button id="btn-pc-inside" class="pc-tool">🔬 الأعضاء الداخلية</button>
+              <span class="pc-hint">اسحب للتدوير · العجلة للتقريب</span>
+            </div>
+            <div id="pc-empty" class="pc-empty hidden">لم تكتشف أي مفصلي بعد.<br>شرّح العينات في الغرف الجانبية لتظهر هنا.</div>
+          </div>
+          <div class="pc-info" id="pc-info"></div>
+        </main>
+      </div>
+    </div>
+  </section>
+
   <!-- Death -->
   <section id="screen-dead" class="screen hidden">
     <div class="panel narrow dead">
@@ -192,10 +252,11 @@
   <section id="screen-win" class="screen hidden">
     <div class="panel win">
       <div class="title-kicker">نجوت!</div>
-      <h2>انهار المعرض… وخرجت سالماً</h2>
-      <p class="muted">أتممت الغرف العشر لفصل المفصليات.</p>
+      <h2>انهار المعرض… وخرجت حيّاً</h2>
+      <p class="muted">أتممت الممرات العشرة لفصل المفصليات وهزمت المفصلي العملاق.</p>
+      <p id="win-memorial" class="memorial"></p>
       <div id="win-stats"></div>
-      <div class="win-sec">القدرات التي اكتسبتها من التشريح</div>
+      <div class="win-sec">قدراتك العلمية من التشريح</div>
       <div id="win-abilities"></div>
       <button id="btn-again" class="btn primary">العب مرة أخرى</button>
     </div>

@@ -65,6 +65,7 @@ export class Engine {
     this.envTarget = 0.25;
 
     this.composer = null;
+    this.overlay = null;      // first-person hands: { scene, camera, pass }
     this.quality = null;
     this.dpr = 1;
     this._low = 0; this._high = 0;
@@ -98,12 +99,25 @@ export class Engine {
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    if (this.overlay) this._overlayPass();
     this.bloom = new UnrealBloomPass(size, 0.55, 0.45, 0.82);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grain = new ShaderPass(GrainShader);
     this.grain.enabled = !!this.quality?.grain;
     this.composer.addPass(this.grain);
+  }
+
+  // Overlay scene (first-person hands) drawn after the world with a cleared depth buffer.
+  setOverlay(scene, camera) {
+    this.overlay = { scene, camera, pass: null };
+    if (this.composer) this._overlayPass();
+  }
+  _overlayPass() {
+    const p = new RenderPass(this.overlay.scene, this.overlay.camera);
+    p.clear = false; p.clearDepth = true;
+    this.overlay.pass = p;
+    this.composer.insertPass(p, 1);
   }
 
   // Indoor (gallery) <-> outdoor (night street) atmosphere. Fog, exposure and env intensity glide.
@@ -151,6 +165,7 @@ export class Engine {
     const w = window.innerWidth, h = window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.overlay) { this.overlay.camera.aspect = w / h; this.overlay.camera.updateProjectionMatrix(); }
     this.renderer.setSize(w, h);
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
@@ -159,7 +174,19 @@ export class Engine {
   }
 
   render() {
-    if (this.quality?.bloom && this.composer) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
+    const ov = this.overlay, show = ov && ov.scene.visible;
+    if (this.quality?.bloom && this.composer) {
+      if (ov?.pass) ov.pass.enabled = !!show;
+      this.composer.render();
+      return;
+    }
+    this.renderer.render(this.scene, this.camera);
+    if (show) {
+      const r = this.renderer;
+      r.autoClear = false;
+      r.clearDepth();
+      r.render(ov.scene, ov.camera);
+      r.autoClear = true;
+    }
   }
 }

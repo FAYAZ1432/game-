@@ -402,3 +402,63 @@ export const ROOMS = [
 
 // Monster lore line shown on the title / alarm.
 export const MONSTER_NAME = 'المفصلي العملاق';
+
+// ---------- Dissection & abilities ----------
+// Active powers (keys 1-4), the automatic shell, and the passive respiratory perk.
+export const POWERS_INFO = {
+  dash:  { name: 'اندفاع', icon: '💨', key: '1', desc: 'انطلاقة سريعة لثوانٍ دون استهلاك الطاقة.' },
+  web:   { name: 'شبكة حرير', icon: '🕸️', key: '2', desc: 'تُبطئ الوحش بشدة لعدة ثوانٍ.' },
+  sting: { name: 'لسعة سامة', icon: '🦂', key: '3', desc: 'تشلّ الوحش مؤقتاً.' },
+  cloud: { name: 'سحابة منفّرة', icon: '☁️', key: '4', desc: 'تربك الوحش فيبتعد عنك.' },
+  shell: { name: 'درع كايتيني', icon: '🛡️', key: 'تلقائي', desc: 'يصدّ إمساكة واحدة من الوحش.' },
+  lung:  { name: 'تنفس محسّن', icon: '🫁', key: 'دائم', desc: 'يزيد سعة طاقة الركض وسرعة استعادتها.' },
+};
+
+// Per-exhibit ability inspired by the organism's real trait.
+export const ABILITY_BY_EXHIBIT = {
+  grasshopper: { type: 'dash', name: 'قفزة الجرادة', why: 'أرجلها الخلفية القافزة القوية.' },
+  crab:        { type: 'shell', name: 'درع السرطان', why: 'هيكل خارجي صلب مدعّم بالكالسيوم.' },
+  spider:      { type: 'web', name: 'حرير العنكبوت', why: 'المغازل تفرز خيوط الحرير.' },
+  bee:         { type: 'sting', name: 'إبرة النحلة', why: 'آلة لسع في نهاية البطن.' },
+  shrimp:      { type: 'dash', name: 'انقلاب الروبيان', why: 'يثني بطنه بقوة فيندفع للخلف.' },
+  appendage:   { type: 'dash', name: 'مفاصل مرنة', why: 'الزوائد المفصلية تمنح حركة سريعة.' },
+  exuvia:      { type: 'shell', name: 'انسلاخ الهروب', why: 'يترك هيكله القديم وينجو.' },
+  beetle:      { type: 'shell', name: 'غمد الخنفساء', why: 'أجنحة أمامية صلبة تحمي الجسم.' },
+  uvscorpion:  { type: 'sting', name: 'وهج العقرب', why: 'الكيوتكل المتوهج يبهر المفترس.' },
+  xray:        { type: 'lung', name: 'قصبات هوائية', why: 'الهواء يصل إلى الخلايا مباشرة.' },
+  booklung:    { type: 'lung', name: 'رئات كتابية', why: 'صفائح تزيد مساحة تبادل الغازات.' },
+  gills:       { type: 'lung', name: 'خياشيم ريشية', why: 'سطح واسع لتبادل الأكسجين.' },
+  lobster:     { type: 'sting', name: 'كلابة جراد البحر', why: 'كلابات قوية للدفاع.' },
+  woodlouse:   { type: 'shell', name: 'التفاف قمل الخشب', why: 'يلتف كرةً فتحميه صفائحه.' },
+  barnacle:    { type: 'web', name: 'لاصق البرنقيل', why: 'يفرز مادة لاصقة قوية.' },
+  scorpion:    { type: 'sting', name: 'إبرة العقرب', why: 'إبرة سامة في نهاية الذيل.' },
+  tick:        { type: 'web', name: 'تشبث القراد', why: 'يتشبث بالعائل بأجزاء فم شائكة.' },
+  horseshoe:   { type: 'shell', name: 'درع حذوة الفرس', why: 'درع على شكل حذوة يحمي الجسم.' },
+  butterfly:   { type: 'cloud', name: 'تمويه الأجنحة', why: 'بقع الأجنحة تربك المفترسات.' },
+  mosquito:    { type: 'cloud', name: 'طنين مشتت', why: 'طنين الأجنحة السريعة.' },
+  ant:         { type: 'cloud', name: 'فيرومون النمل', why: 'تتواصل وتنذر بالمواد الكيميائية.' },
+  larva:       { type: 'lung', name: 'شراهة اليرقة', why: 'طور التغذية والنمو يخزن الطاقة.' },
+  pupa:        { type: 'shell', name: 'غلاف العذراء', why: 'غلاف واقٍ أثناء التحول.' },
+  nymph:       { type: 'dash', name: 'وثبة الحورية', why: 'تشبه البالغة وتقفز مثلها.' },
+  centipede:   { type: 'sting', name: 'أنياب أم أربع وأربعين', why: 'زوج الزوائد الأول أنياب سامة.' },
+  millipede:   { type: 'cloud', name: 'إفراز ألفية الأرجل', why: 'تفرز مواد كريهة الرائحة.' },
+  trilobite:   { type: 'shell', name: 'درع ثلاثي الفصوص', why: 'هيكل خارجي مقسّم إلى ثلاثة فصوص.' },
+  summary:     { type: 'lung', name: 'خلاصة المعرفة', why: 'فهم المجموعات يمنحك ثقة وثباتاً.' },
+};
+
+// Organ-system group used for the internal dissection layer.
+export const ORGAN_GROUP = {
+  grasshopper: 'insect', bee: 'insect', butterfly: 'insect', mosquito: 'insect', ant: 'insect', beetle: 'insect',
+  nymph: 'insect', xray: 'none', caterpillar: 'insect', pupa: 'insect', appendage: 'none',
+  spider: 'arachnid', scorpion: 'arachnid', tick: 'arachnid', horseshoe: 'arachnid',
+  crab: 'crustacean', exuvia: 'none', lobster: 'crustacean', shrimp: 'crustacean', woodlouse: 'crustacean', barnacle: 'none',
+  centipede: 'myriapod', millipede: 'myriapod', trilobite: 'none', board: 'none',
+};
+
+export const ORGAN_TEXT = {
+  insect: ['<b>قصبات هوائية</b> (أبيض) تتفرع من <b>الثغور التنفسية</b> إلى الخلايا.', '<b>قلب ظهري</b> (أحمر) في جهاز دوري <b>مفتوح</b>.', '<b>أنابيب ملبيجي</b> (أصفر) للإخراج والمحافظة على الماء.', '<b>حبل عصبي بطني</b> (أزرق) مع عقد عصبية ودماغ.'],
+  arachnid: ['<b>رئات كتابية</b> (وردي) أو قصبات لتبادل الغازات.', '<b>قلب ظهري</b> (أحمر) وجهاز دوري مفتوح.', '<b>أنابيب ملبيجي</b> (أصفر) للإخراج.', '<b>حبل عصبي بطني</b> (أزرق) وعقد مندمجة في الرأس الصدري.'],
+  crustacean: ['<b>خياشيم ريشية</b> (أحمر فاتح) تحت الدرقة لتبادل الغازات في الماء.', '<b>قلب ظهري</b> (أحمر) يضخ الدم إلى الجيوب الدموية.', '<b>الغدد الخضراء</b> (أخضر) للإخراج قرب قاعدة قرون الاستشعار.', '<b>حبل عصبي بطني</b> (أزرق) على طول الجسم.'],
+  myriapod: ['<b>قصبات هوائية</b> (أبيض) في كل حلقة تقريباً.', '<b>قلب ظهري</b> طويل (أحمر) يمتد على طول الجسم.', '<b>أنابيب ملبيجي</b> (أصفر) للإخراج.', '<b>حبل عصبي بطني</b> (أزرق) بعقدة في كل حلقة.'],
+  none: ['هذا النموذج يركز على التركيب الخارجي؛ الأعضاء الداخلية موضحة في النماذج التشريحية الأخرى.'],
+};

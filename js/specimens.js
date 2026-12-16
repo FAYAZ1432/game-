@@ -236,6 +236,7 @@ function insect(p) {
     for (const s of [-1, 1]) addWing(g, wg, p.wingMat || body, V(s * tr * 0.55, wy - 0.01, -tl * 0.1), s, 0.1, 0.7);
   }
   g.userData.dims = { h, tl, tr, hl, hr, al, ar, zHead, zA };
+  g.userData.spine = [V(0, h + hr * 0.2, zHead + hl * 0.2), V(0, h, tl * 0.3), V(0, h, -tl * 0.3), V(0, h + (p.aLift ?? 0), zA - al * 0.45), V(0, h + (p.aLift ?? 0), zA - al * 0.85)];
   return g;
 }
 
@@ -400,6 +401,7 @@ export function spider(opt = {}) {
     const ft = k3.clone().addScaledVector(dir, L * 0.14); ft.y = 0.003;
     limb(g, [hip, k1, k2, k3, ft], 0.018, 0.007, legM, joint, { spines: 3, spineMat: joint, tubular: 8 });
   }
+  g.userData.spine = [V(0, h + 0.02, 0.22), V(0, h, 0.1), V(0, h + 0.03, -0.15), V(0, h + 0.04, -0.36)];
   return g;
 }
 
@@ -445,6 +447,7 @@ export function scorpion(opt = {}) {
   // 4 pairs walking legs
   const yaws = [0.55, 0.15, -0.25, -0.65];
   for (const s of [-1, 1]) for (let i = 0; i < 4; i++) walkLeg(g, V(s * 0.06, h - 0.01, 0.26 - i * 0.055), s, 0.32, yaws[i], 0.014, body, dark, { lift: 0.3, spines: 1 });
+  g.userData.spine = [V(0, h + 0.01, 0.3), V(0, h + 0.01, 0.1), V(0, h + 0.01, -0.15), tail.getPointAt(0.2), tail.getPointAt(0.55), tail.getPointAt(0.9)];
   return g;
 }
 
@@ -463,6 +466,7 @@ export function tick() {
   g.add(new THREE.Mesh(taperTube([V(0, h - 0.01, 0.25), V(0, h - 0.015, 0.34)], (t) => lerp(0.008, 0.002, t), { tubular: 8, radial: 6 }), shield));
   const yaws = [0.7, 0.25, -0.2, -0.6];
   for (const s of [-1, 1]) for (let i = 0; i < 4; i++) walkLeg(g, V(s * 0.1, h - 0.03, 0.16 - i * 0.06), s, 0.3, yaws[i], 0.014, body, shield, { lift: 0.25, spines: 1 });
+  g.userData.spine = [V(0, h, 0.2), V(0, h, 0), V(0, h, -0.22)];
   return g;
 }
 
@@ -493,6 +497,7 @@ export function horseshoe() {
   g.add(new THREE.Mesh(taperTube([V(0, h + 0.02, -0.34), V(0, h + 0.03, -0.55), V(0, h + 0.01, -0.85)], (t) => lerp(0.02, 0.003, t), { tubular: 20, radial: 8 }), shell));
   // legs barely visible underneath
   for (const s of [-1, 1]) for (let i = 0; i < 5; i++) walkLeg(g, V(s * 0.06, h - 0.01, 0.2 - i * 0.06), s, 0.16, 0.3 - i * 0.2, 0.01, dark, dark, { lift: 0.1, spines: 0, segs: 4 });
+  g.userData.spine = [V(0, h + 0.04, 0.3), V(0, h + 0.05, 0.1), V(0, h + 0.03, -0.25)];
   return g;
 }
 
@@ -572,6 +577,7 @@ function crustacean(p) {
   }
   // Walking legs (4 pairs)
   for (const s of [-1, 1]) for (let i = 0; i < 4; i++) walkLeg(g, V(s * cr * 0.6, h - cr * 0.5, -0.02 + cl * (0.6 - i * 0.14)), s, p.legLen ?? 0.3, 0.3 - i * 0.28, 0.009, body, dark, { lift: 0.2, spines: 0 });
+  g.userData.spine = [V(0, h, -0.02 + cl * 0.9), V(0, h, -0.02 + cl * 0.45), V(0, h, 0), ...abPts.map((a) => a.pos.clone())];
   return g;
 }
 
@@ -630,6 +636,7 @@ export function crab(opt = {}) {
     limb(g, [hip, k1, k2, ft], 0.017, 0.01, body, dark, { tubular: 8 });
     spike(g, ft, ft.clone().add(V(0, -0.002, 0)).addScaledVector(dir, 0.05), 0.006, tipM);
   }
+  g.userData.spine = [V(0, h + 0.02, 0.15), V(0, h + 0.03, 0), V(0, h + 0.02, -0.13)];
   return g;
 }
 export const exuvia = () => crab({ ghost: true });
@@ -655,6 +662,7 @@ export function woodlouse() {
     g.add(new THREE.Mesh(taperTube([V(s * 0.03, h, -0.33), V(s * 0.05, h, -0.38), V(s * 0.06, h - 0.005, -0.42)], (t) => lerp(0.01, 0.003, t), { tubular: 8, radial: 6 }), dark));
     for (let i = 0; i < 7; i++) walkLeg(g, V(s * 0.1, h - 0.005, 0.22 - i * 0.07), s, 0.14, 0.4 - i * 0.13, 0.007, dark, dark, { lift: 0.1, spines: 0, segs: 4 });
   }
+  g.userData.spine = [V(0, h + 0.03, 0.32), V(0, h + 0.04, 0), V(0, h + 0.03, -0.3)];
   return g;
 }
 
@@ -742,6 +750,7 @@ export function centipede() {
     const pts = [ab, ab.clone().addScaledVector(fwd, 0.12).addScaledVector(f0.right, s * 0.06).add(V(0, 0.05, 0)), ab.clone().addScaledVector(fwd, 0.28).addScaledVector(f0.right, s * 0.15).add(V(0, 0.04, 0))];
     const tg = taperTube(pts, (t) => lerp(0.006, 0.002, t), { tubular: 24, radial: 5 }); g.add(new THREE.Mesh(tg, legM));
   }
+  g.userData.spine = [head.clone(), ...fr.filter((_, i) => i % 3 === 0).map((f) => f.p.clone())];
   return g;
 }
 
@@ -765,6 +774,7 @@ export function millipede() {
     ball(g, head.clone().addScaledVector(f0.right, s * 0.03).add(V(0, 0.015, 0.02)), 0.008, M.eye(), true);
     antenna(g, head.clone().addScaledVector(f0.right, s * 0.02).addScaledVector(fwd, 0.02), s, 0.14, legM, { r0: 0.006, sweep: 0.6, beads: 6 });
   }
+  g.userData.spine = [head.clone(), ...fr.filter((_, i) => i % 2 === 0).map((f) => f.p.clone())];
   return g;
 }
 
@@ -797,6 +807,7 @@ export function caterpillar() {
   ellipsoid(g, head, 0.06, 0.06, 0.05, M.chitin(0x3a5a1a, { rough: 0.35, clear: 0.8 }));
   for (const s of [-1, 1]) for (let k = 0; k < 6; k++) ball(g, head.clone().add(V(s * (0.035 + (k % 3) * 0.006), 0.005 + Math.floor(k / 3) * 0.012, 0.03)), 0.005, M.eye(), true);
   for (const s of [-1, 1]) spike(g, head.clone().add(V(s * 0.015, -0.035, 0.04)), head.clone().add(V(0, -0.05, 0.06)), 0.008, band);
+  g.userData.spine = [head.clone(), ...fr.map((f) => f.p.clone())];
   return g;
 }
 
@@ -814,6 +825,7 @@ export function pupa() {
   // gold crown dots + wing case lines
   for (let k = 0; k < 10; k++) { const a = (k / 10) * PI * 2; ball(g, V(Math.cos(a) * 0.072, top - 0.15, Math.sin(a) * 0.072), 0.007, gold); }
   for (const s of [-1, 1]) g.add(new THREE.Mesh(taperTube([V(s * 0.05, top - 0.12, 0.06), V(s * 0.07, top - 0.22, 0.05), V(s * 0.03, top - 0.32, 0.03)], 0.004, { tubular: 16, radial: 5 }), gold));
+  g.userData.spine = [V(0, top - 0.1, 0), V(0, top - 0.2, 0), V(0, top - 0.35, 0)];
   return g;
 }
 
@@ -917,5 +929,68 @@ export function buildSpecimen(kind, opts = {}, size = 1.0) {
   const s = size / ext;
   const cx = (box.max.x + box.min.x) / 2, cz = (box.max.z + box.min.z) / 2;
   baked.children.forEach((m) => { m.geometry.translate(-cx, -box.min.y, -cz); m.geometry.scale(s, s, s); m.geometry.computeBoundingSphere(); });
+  const spine = raw.userData.spine || [V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.max.z), V(0, (box.max.y - box.min.y) * 0.4 + box.min.y, box.min.z)];
+  baked.userData.spine = spine.map((p) => V((p.x - cx) * s, (p.y - box.min.y) * s, (p.z - cz) * s));
+  baked.userData.size = size;
   return baked;
+}
+
+// Internal organ systems laid along the specimen's spine (head -> tail), for dissection layers.
+export function buildOrgans(spine, size, group) {
+  const g = new THREE.Group();
+  if (!spine || spine.length < 2 || group === 'none') return g;
+  const r = size * 0.014;
+  const curve = new THREE.CatmullRomCurve3(spine, false, 'centripetal');
+  const len = curve.getLength();
+  const up = V(0, 1, 0);
+  const at = (t, dy = 0, side = 0) => {
+    const p = curve.getPointAt(t), tan = curve.getTangentAt(t);
+    const right = new THREE.Vector3().crossVectors(up, tan).normalize();
+    return p.add(V(0, dy, 0)).addScaledVector(right, side);
+  };
+  const sample = (fn, n = 24) => Array.from({ length: n + 1 }, (_, i) => fn(i / n));
+  const gut = M.glow(0xff8a2a, 1.0), heart = M.glow(0xff1e3c, 2.0), nerve = M.glow(0x2a7dff, 2.0), malp = M.glow(0xffe23a, 1.8);
+  // Gut
+  g.add(new THREE.Mesh(taperTube(sample((t) => at(t * 0.96 + 0.02)), (t) => r * (1 + 0.8 * Math.sin(Math.PI * t)), { tubular: 60, radial: 8 }), gut));
+  // Dorsal heart + ostia
+  const hc = taperTube(sample((t) => at(0.1 + t * 0.85, r * 2.6)), r * 0.45, { tubular: 50, radial: 6 });
+  g.add(new THREE.Mesh(hc, heart));
+  for (let i = 1; i < 7; i++) ball(g, hc.userData.curve.getPointAt(i / 7), r * 0.9, heart);
+  // Ventral nerve cord + ganglia + brain
+  const nc = taperTube(sample((t) => at(0.04 + t * 0.9, -r * 2.2)), r * 0.3, { tubular: 50, radial: 6 });
+  g.add(new THREE.Mesh(nc, nerve));
+  for (let i = 1; i < 9; i++) ball(g, nc.userData.curve.getPointAt(i / 9), r * 0.7, nerve);
+  ball(g, at(0.02, r * 1.2), r * 2, M.glow(0xff7ad0, 1.6));
+  // Excretory organs
+  if (group === 'crustacean') {
+    for (const s of [-1, 1]) ball(g, at(0.06, 0, s * r * 2.5), r * 1.3, M.glow(0x3aff6a, 1.8));
+  } else {
+    for (let k = 0; k < 6; k++) {
+      const pts = sample((t) => { const a = k + t * 6; return at(0.45 + t * 0.2, Math.sin(a) * r * 2, Math.cos(a) * r * 2); }, 16);
+      g.add(new THREE.Mesh(taperTube(pts, r * 0.18, { tubular: 24, radial: 4 }), malp));
+    }
+  }
+  // Respiratory system
+  if (group === 'insect' || group === 'myriapod') {
+    const trach = M.glow(0xe8f6ff, 1.4);
+    const n = Math.max(6, Math.round(len / (size * 0.06)));
+    for (const s of [-1, 1]) {
+      g.add(new THREE.Mesh(taperTube(sample((t) => at(0.05 + t * 0.9, r * 0.5, s * r * 2.8)), r * 0.22, { tubular: 50, radial: 5 }), trach));
+      for (let i = 0; i < n; i++) {
+        const t = 0.08 + (i / n) * 0.84, a = at(t, r * 0.5, s * r * 2.8);
+        g.add(new THREE.Mesh(taperTube([a, at(t, r * 0.2, s * r * 4.2), at(t + 0.01, -r * 0.4, s * r * 5)], r * 0.16, { tubular: 6, radial: 4 }), trach));
+        ball(g, at(t, -r * 0.4, s * r * 5), r * 0.35, M.chitin(0x0a0a0a));
+      }
+    }
+  } else if (group === 'arachnid') {
+    const lung = M.glow(0xff5a9a, 1.8);
+    for (const s of [-1, 1]) for (let i = 0; i < 8; i++) mesh(g, UNIT.box, lung, at(0.5, -r * 2.5 + i * r * 0.45, s * r * 3.5), V(r * 3, r * 0.15, r * 3));
+  } else if (group === 'crustacean') {
+    const gill = M.glow(0xff7a6a, 1.6);
+    for (const s of [-1, 1]) for (let i = 0; i < 6; i++) {
+      const b = at(0.12 + i * 0.05, -r * 1.5, s * r * 3.5);
+      for (let f = 0; f < 5; f++) spike(g, b, b.clone().add(V(s * r * 0.8, r * 4, (f - 2) * r * 0.6)), r * 0.15, gill);
+    }
+  }
+  return g;
 }

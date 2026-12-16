@@ -3,17 +3,17 @@
 // (constant light count => no shader recompiles when rooms change).
 import * as THREE from 'three';
 import { ROOM, DOOR } from './config.js';
-import { ROOMS } from './content.js';
+import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, taperTube, bake, disposeTree } from './geo.js';
-import { buildSpecimen } from './specimens.js';
+import { buildSpecimen, buildOrgans } from './specimens.js';
 import { textTexture } from './textures.js';
 import { toAr, easeOutCubic, easeInCubic, easeOutBounce } from './util.js';
 
 const { W, D, H, WALL, DOOR_W, DOOR_H } = ROOM;
 const HALF = WALL / 2;
 const SLOTS = [[-4.4, 4.6], [4.4, 4.6], [-4.4, 12.6], [4.4, 12.6]];
-const TERMINAL = [0, 9.0];
+const TERMINAL = [DOOR_W / 2 + 1.25, D - 1.1]; // quiz board stands beside the exit door
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 
 // ---------- Shared architectural geometry ----------
@@ -100,10 +100,8 @@ class Room {
     // Near wall (solid in room 0, doorway elsewhere) + far wall with doorway.
     const segW = (W - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
     const nz = z0 - HALF / 2, fz = z1 + HALF / 2;
-    if (this.index === 0) {
-      addMesh(grp, G.endFull, wallM, 0, H / 2, nz);
-      this.colliders.push(box(-W / 2, W / 2, z0 - HALF, z0 + 0.5, { wall: true }));
-    } else {
+    {
+      // Every room (including room 0, the gallery entrance) has a doorway + hidden shutter in its near wall.
       for (const s of [-1, 1]) addMesh(grp, G.endSeg, wallM, s * segX, H / 2, nz);
       addMesh(grp, G.lintel, wallM, 0, DOOR_H + (H - DOOR_H) / 2, nz);
       this.colliders.push(box(-W / 2, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z0 - HALF, z0 + HALF, { wall: true }));
@@ -289,7 +287,8 @@ class Room {
     grp.add(ped);
     this.colliders.push(box(x - 0.6, x + 0.6, z - 0.6, z + 0.6));
     const hit = addMesh(ped, G.hitbox, hitMat, 0, 1.2, 0, { cast: false });
-    const ex = { def, ped, turntable, spin: def.kind !== 'board', viewed: false, light: lamp.position.clone(), target: V(x, 1.25, z), hit };
+    spec.children.forEach((m) => { m.userData.orig = m.material; });
+    const ex = { def, ped, turntable, spec, spin: def.kind !== 'board', viewed: false, light: lamp.position.clone(), target: V(x, 1.25, z), hit, layer: 0, organs: null, dissectable: def.kind !== 'board' };
     hit.userData.interact = { type: 'exhibit', room: this, exhibit: ex };
     this.hits.push(hit);
     this.exhibits.push(ex);
@@ -305,6 +304,21 @@ class Room {
     this.group.add(m);
     this.lockLamp.position.x = 1.2;
   }
+
+  // Dissection layers: 0 = exoskeleton, 1 = translucent shell + organs, 2 = organs only.
+  setLayer(ex, layer) {
+    if (!ex.dissectable) layer = 0;
+    if (layer > 0 && !ex.organs) {
+      ex.organs = buildOrgans(ex.spec.userData.spine, ex.spec.userData.size, ORGAN_GROUP[ex.def.kind] || 'insect');
+      ex.organs.position.copy(ex.spec.position);
+      ex.spec.parent.add(ex.organs);
+    }
+    const ghost = M.glass(0x9fe8ff, 0.12);
+    ex.spec.children.forEach((m) => { m.material = layer === 0 ? m.userData.orig : ghost; m.visible = layer < 2; m.castShadow = layer === 0; });
+    if (ex.organs) ex.organs.visible = layer > 0;
+    ex.layer = layer;
+  }
+  setXray(on) { this.exhibits.forEach((e) => { if (e.layer !== 2) this.setLayer(e, on ? 1 : 0); }); }
 
   // ----- state changes -----
   markViewed(ex) {
@@ -360,16 +374,18 @@ const lerpN = (a, b, t) => a + (b - a) * t;
 
 // ---------- Exterior (built for the final escape) ----------
 class Exterior {
-  constructor() {
+  // front=false: escape field behind the last room. front=true: approach field before the entrance.
+  constructor(front = false) {
+    this.front = front;
     this.group = new THREE.Group();
-    this.z = -ROOM.COUNT * D; // facade plane = far wall of the last room
+    this.z = front ? 0 : -ROOM.COUNT * D; // world z of the facade plane
     this.colliders = [];
     this.ownMats = [];
     this.collapsed = false;
     this._build();
   }
   _build() {
-    const z = this.z, grp = this.group;
+    const z = 0, grp = this.group; // built in local space (outside = -z), then placed/rotated
     const groundG = new THREE.PlaneGeometry(90, 70, 40, 30).rotateX(-Math.PI / 2);
     const pos = groundG.attributes.position;
     for (let i = 0; i < pos.count; i++) { const x = pos.getX(i), zz = pos.getZ(i); const d = Math.hypot(x, zz + 35); pos.setY(i, d > 12 ? Math.sin(x * 0.3) * Math.cos(zz * 0.25) * 0.4 + (d - 12) * 0.02 : 0); }
@@ -438,6 +454,12 @@ class Exterior {
     // Invisible bounds so the player stays on the escape field.
     this.colliders.push(box(-24, -22, z - 60, z), box(22, 24, z - 60, z), box(-24, 24, z - 62, z - 60));
     this.colliders.push(box(-22, -DOOR_W / 2, z - 0.7, z), box(DOOR_W / 2, 22, z - 0.7, z));
+    // Place the field in the world and convert colliders to world space.
+    this.group.position.z = this.z;
+    if (this.front) this.group.rotation.y = Math.PI;
+    this.colliders = this.colliders.map((c) => this.front
+      ? box(-c.maxX, -c.minX, this.z - c.maxZ, this.z - c.minZ)
+      : box(c.minX, c.maxX, c.minZ + this.z, c.maxZ + this.z));
     this.collapseT = -1;
   }
   startCollapse() { this.collapseT = 0; this.colliders.push(box(-DOOR_W / 2, DOOR_W / 2, this.z - 1.2, this.z, { seal: true })); }
@@ -496,7 +518,7 @@ export class Gallery {
   room(i) { return this.rooms.get(i); }
 
   ensure(i) {
-    if (i < 0) return null;
+    if (i < 0) { if (!this.front) { this.front = new Exterior(true); this.scene.add(this.front.group); } return this.front; }
     if (i >= ROOM.COUNT) { if (!this.exterior) { this.exterior = new Exterior(); this.scene.add(this.exterior.group); } return this.exterior; }
     if (!this.rooms.has(i)) { const r = new Room(i, this); this.rooms.set(i, r); this.scene.add(r.group); }
     return this.rooms.get(i);
@@ -507,7 +529,18 @@ export class Gallery {
     if (r) { r.dispose(); this.rooms.delete(i); }
   }
 
+  disposeFront() { if (this.front) { this.front.dispose(); this.front = null; } }
+
+  // Moonlight over the active outdoor field (front approach or back escape).
+  setMoon(intensity, front) {
+    this.moon.intensity = intensity;
+    const z = front ? 20 : -ROOM.COUNT * D - 20;
+    this.moon.position.set(-30, 40, z + (front ? 40 : -20));
+    this.moon.target.position.set(0, 0, z);
+  }
+
   disposeAll() {
+    this.disposeFront();
     [...this.rooms.keys()].forEach((k) => this.disposeRoom(k));
     if (this.exterior) { this.exterior.dispose(); this.exterior = null; }
   }
@@ -527,7 +560,7 @@ export class Gallery {
     });
     const tz = r.z0 - TERMINAL[1];
     let s = this.spots[k++];
-    s.position.set(0, H - 0.3, tz + 2.2); s.target.position.set(0, 1.2, tz); s.intensity = 22; s.angle = 0.4; s.color.setHex(0xffd8a0);
+    s.position.set(TERMINAL[0], H - 0.3, tz + 2.4); s.target.position.set(TERMINAL[0], 1.2, tz); s.intensity = 22; s.angle = 0.4; s.color.setHex(0xffd8a0);
     s = this.spots[k++];
     s.position.set(0, H - 0.4, r.z1 + 3.2); s.target.position.set(0, 1.4, r.z1); s.intensity = 32; s.angle = 0.5; s.color.setHex(0xcfe0ff);
     if (k < this.spots.length) {
@@ -541,6 +574,7 @@ export class Gallery {
     const out = [];
     this.rooms.forEach((r) => out.push(...r.colliders));
     if (this.exterior) out.push(...this.exterior.colliders);
+    if (this.front) out.push(...this.front.colliders);
     return out;
   }
 

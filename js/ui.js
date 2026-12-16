@@ -1,5 +1,5 @@
 // DOM UI: HUD, toast, phone (discoveries log), info panel, quiz panel, menus.
-import { ROOMS } from './content.js';
+import { ROOMS, POWERS_INFO } from './content.js';
 import { ROOM } from './config.js';
 import { toAr, shuffle } from './util.js';
 
@@ -14,7 +14,11 @@ export class UI {
     this._toastT = 0;
     this.allExhibits = ROOMS.flatMap((r, ri) => r.exhibits.map((e) => ({ ...e, room: ri })));
     this.discovered = new Set();
+    this.abilities = [];  // [{name, type, why, icon, from}]
+    this.powers = { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 };
+    this._stam = -1; this._tens = -1;
     this._renderPhone();
+    this.renderPowers(this.powers, this.abilities);
     setInterval(() => { const d = new Date(); $('phone-clock').textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }, 1000);
   }
 
@@ -23,6 +27,7 @@ export class UI {
 
   // ----- HUD -----
   setRoom(i, room) {
+    if (i < 0) { $('room-num').textContent = 'أمام المعرض'; $('room-title').textContent = 'المطاردة الافتتاحية'; return; }
     const last = i >= ROOM.COUNT;
     $('room-num').textContent = last ? 'خارج المعرض' : `الغرفة ${toAr(i + 1)} / ${toAr(ROOM.COUNT)}`;
     $('room-title').textContent = last ? 'اهرب بعيداً!' : ROOMS[i].title;
@@ -53,6 +58,53 @@ export class UI {
   }
   setMuteIcon(m) { $('btn-mute').textContent = m ? '🔇' : '🔊'; $('btn-pause-mute').textContent = m ? 'تشغيل الصوت' : 'كتم الصوت'; }
   fps(v) { $('fps').textContent = `${v.toFixed(0)} FPS`; }
+
+  // Sprint stamina bar (k = 0..1). Turns red while exhausted; DOM writes only on visible change.
+  stamina(k, exhausted, dashing) {
+    const v = Math.round(k * 200) / 200;
+    const bar = $('stamina');
+    if (v !== this._stam) { this._stam = v; bar.firstElementChild.style.width = `${v * 100}%`; }
+    bar.classList.toggle('exhausted', exhausted);
+    bar.classList.toggle('dash', dashing);
+    bar.classList.toggle('full', v >= 1 && !dashing);
+  }
+  // Monster-proximity tension (0..1): red heartbeat vignette + desaturating edge.
+  tension(k) {
+    const v = Math.round(k * 50) / 50;
+    if (v === this._tens) return;
+    this._tens = v;
+    const el = $('tension');
+    el.style.opacity = v;
+    el.classList.toggle('beat', v > 0.55);
+  }
+  chips(flash, xray) {
+    $('chip-flash').classList.toggle('on', flash);
+    $('chip-xray').classList.toggle('on', xray);
+  }
+
+  // Power slots (HUD) + abilities section (phone).
+  renderPowers(powers, abilities) {
+    this.powers = powers; this.abilities = abilities;
+    const slot = (type) => {
+      const info = POWERS_INFO[type], n = powers[type] || 0;
+      return `<div class="pslot ${n ? '' : 'empty'}" data-type="${type}" title="${info.name}: ${info.desc}">
+        <span class="pkey">${info.key}</span><span class="picon">${info.icon}</span><span class="pnum">${toAr(n)}</span></div>`;
+    };
+    $('powers').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell'].map(slot).join('');
+    const lungs = abilities.filter((a) => a.type === 'lung').length;
+    $('phone-power-grid').innerHTML = ['dash', 'web', 'sting', 'cloud', 'shell', 'lung'].map((type) => {
+      const info = POWERS_INFO[type], n = type === 'lung' ? lungs : powers[type] || 0;
+      return `<div class="ppw ${n ? '' : 'empty'}"><b>${info.icon} ${toAr(n)}</b><span>${info.name}</span><small>${info.key}</small></div>`;
+    }).join('');
+    $('phone-abilities').innerHTML = abilities.length
+      ? abilities.slice().reverse().map((a) => `<li><span class="badge">${POWERS_INFO[a.type].icon}</span><div><div class="nm">${a.name}</div><div class="gp">من ${a.from}: ${a.why}</div></div></li>`).join('')
+      : '<li class="locked"><div class="gp">شرّح المعروضات بالنقر عليها لتكسب قدرات.</div></li>';
+  }
+  pulsePower(type) {
+    const el = document.querySelector(`#powers .pslot[data-type="${type}"]`);
+    if (!el) return;
+    el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire');
+  }
 
   // ----- Phone -----
   discover(ex) {
@@ -86,15 +138,34 @@ export class UI {
     if (this.phoneOpen) $('phone-ping').classList.add('hidden');
   }
 
-  // ----- Info panel -----
-  openInfo(ex, onClose) {
+  // ----- Info panel: layered dissection stepper -----
+  // steps: [{ title, icon, html }]; onStep(i) is called when a layer is revealed; onClose(completed) at the end.
+  openInfo(ex, { steps, onStep, onClose }) {
     this.modal = 'info';
     $('info-tag').textContent = ex.group;
     $('info-title').textContent = ex.name;
     $('info-sci').textContent = ex.sci || '';
-    $('info-points').innerHTML = ex.points.map((p) => `<li>${p}</li>`).join('');
+    let i = 0;
+    const render = () => {
+      $('info-steps').innerHTML = steps.map((st, k) => `<li class="${k < i ? 'done' : k === i ? 'cur' : ''}"><span>${st.icon}</span>${st.title}</li>`).join('');
+      $('info-steps').classList.toggle('hidden', steps.length < 2);
+      $('info-body').innerHTML = steps[i].html;
+      const last = i === steps.length - 1;
+      const next = $('btn-info-next');
+      next.classList.toggle('hidden', last);
+      if (!last) next.textContent = `🔪 ${steps[i + 1].title}`;
+      $('btn-info-close').classList.toggle('hidden', !last);
+    };
+    $('btn-info-next').onclick = () => {
+      if (i >= steps.length - 1) return;
+      i++;
+      this.audio.scalpel();
+      onStep?.(i);
+      render();
+    };
+    $('btn-info-close').onclick = () => { this.audio.click(); this.hide('screen-info'); this.modal = null; onClose(true); };
+    render();
     this.show('screen-info');
-    $('btn-info-close').onclick = () => { this.audio.click(); this.hide('screen-info'); this.modal = null; onClose(); };
   }
 
   // ----- Quiz -----
@@ -155,5 +226,22 @@ export class UI {
     $('btn-quiz-close').onclick = () => { this.audio.click(); this.hide('screen-quiz'); this.modal = null; onClose(); };
     render();
     this.show('screen-quiz');
+  }
+
+  // ----- Victory summary -----
+  winSummary({ time, acc, deaths, found, total, dissected, powersUsed, answered, abilities }) {
+    $('win-stats').innerHTML = `
+      <div><b>${time}</b>الزمن</div>
+      <div><b>${toAr(acc)}٪</b>دقة الإجابات</div>
+      <div><b>${toAr(answered)}</b>إجابات</div>
+      <div><b>${toAr(deaths)}</b>مرات الإمساك بك</div>
+      <div><b>${toAr(found)}/${toAr(total)}</b>المكتشفات</div>
+      <div><b>${toAr(dissected)}</b>عينات مشرّحة</div>
+      <div><b>${toAr(powersUsed)}</b>قدرات استُخدمت</div>
+      <div><b>${toAr(abilities.length)}</b>قدرات مكتسبة</div>
+      <div><b>${acc >= 85 ? '🏅' : acc >= 60 ? '🥈' : '📘'}</b>${acc >= 85 ? 'عالم مفصليات' : acc >= 60 ? 'مستكشف جيد' : 'راجع الفصل'}</div>`;
+    $('win-abilities').innerHTML = abilities.length
+      ? abilities.map((a) => `<span title="${a.why}">${POWERS_INFO[a.type].icon} ${a.name}</span>`).join('')
+      : '<span class="muted">لم تكتسب قدرات هذه المرة: شرّح العينات في المحاولة القادمة.</span>';
   }
 }

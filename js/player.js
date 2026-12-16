@@ -15,6 +15,15 @@ export class Player {
     this.bob = 0; this.stepAcc = 0;
     this.trauma = 0; this.shakeT = 0; this.shakeScale = 1;
     this.enabled = false;
+    this.tYaw = 0; this.tPitch = 0;          // smoothed look targets
+    this.staminaMax = PLAYER.STAMINA;
+    this.stamina = PLAYER.STAMINA;
+    this.regenMul = 1;
+    this.exhausted = false;
+    this.sinceRun = 0;
+    this.dashT = 0;
+    this.flashOn = true;
+    this.flashBase = 16;
     this.flash = new THREE.SpotLight(0xdfe8ff, 16, 22, 0.52, 0.7, 2);
     this.flash.position.set(0.15, -0.12, 0);
     this.flash.target.position.set(0, -0.15, -1);
@@ -24,28 +33,57 @@ export class Player {
   spawn(x, z, yaw = 0) {
     this.pos.set(x, 0, z);
     this.vel.set(0, 0, 0);
-    this.yaw = yaw; this.pitch = 0;
+    this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = 0;
     this.trauma = 0;
+    this.stamina = this.staminaMax;
+    this.exhausted = false;
+    this.dashT = 0;
   }
+
+  setLook(yaw, pitch) { this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = pitch; }
+  dash() { this.dashT = PLAYER.DASH_TIME; }
+  toggleFlash() { this.flashOn = !this.flashOn; this.flash.intensity = this.flashOn ? this.flashBase : 0; return this.flashOn; }
+  // Passive respiratory perk: bigger, faster-refilling stamina bar.
+  addLungs() { this.staminaMax += 1.2; this.regenMul += 0.15; this.stamina = this.staminaMax; }
+  get staminaK() { return this.stamina / this.staminaMax; }
 
   addTrauma(a) { this.trauma = Math.min(1, this.trauma + a); }
 
   get speed() { return Math.hypot(this.vel.x, this.vel.z); }
-  get running() { return this.input.axis().run && this.speed > PLAYER.WALK + 0.2; }
+  get running() { return this.isRunning && this.speed > PLAYER.WALK + 0.2; }
 
   update(dt, colliders) {
     const [mx, my] = this.input.consumeLook();
     if (this.enabled) {
       const s = 0.0022 * this.input.sensitivity;
-      this.yaw -= mx * s;
-      this.pitch = clamp(this.pitch - my * s, -1.35, 1.35);
-    }
+      this.tYaw -= mx * s;
+      this.tPitch = clamp(this.tPitch - my * s, -1.4, 1.4);
+    } else { this.tYaw = this.yaw; this.tPitch = this.pitch; }
+    // Exponential smoothing: removes jitter yet stays responsive, so whipping around to look back is fluid.
+    const ks = 1 - Math.exp(-PLAYER.LOOK_SMOOTH * dt);
+    this.yaw += (this.tYaw - this.yaw) * ks;
+    this.pitch += (this.tPitch - this.pitch) * ks;
     const a = this.enabled ? this.input.axis() : { x: 0, z: 0, run: false };
+    // Stamina: sprinting drains, resting refills after a short delay; empty bar = exhausted until 30 %.
+    const moving = a.x !== 0 || a.z !== 0;
+    let canRun = a.run && moving && !this.exhausted;
+    if (this.dashT > 0) this.dashT -= dt;
+    if (canRun && this.dashT <= 0) {
+      this.stamina = Math.max(0, this.stamina - dt);
+      this.sinceRun = 0;
+      if (this.stamina <= 0) { this.exhausted = true; canRun = false; this.audio.pant?.(true); }
+    } else {
+      this.sinceRun += dt;
+      if (this.sinceRun > PLAYER.STAMINA_DELAY) this.stamina = Math.min(this.staminaMax, this.stamina + PLAYER.STAMINA_REGEN * this.regenMul * dt);
+      if (this.exhausted && this.stamina > this.staminaMax * 0.3) this.exhausted = false;
+    }
+    this.isRunning = canRun || this.dashT > 0;
     const fwd = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const wish = fwd.multiplyScalar(a.z).add(right.multiplyScalar(a.x));
     if (wish.lengthSq() > 1) wish.normalize();
-    const max = a.run && a.z >= 0 ? PLAYER.RUN : PLAYER.WALK;
+    // Sprint works in every direction (slightly slower backwards) so the player can look back while fleeing.
+    const max = this.dashT > 0 ? PLAYER.DASH_SPEED : canRun ? PLAYER.RUN * (a.z < 0 ? PLAYER.BACK_RUN : 1) : PLAYER.WALK;
     const target = wish.multiplyScalar(max);
     const k = 1 - Math.exp(-PLAYER.ACCEL * dt);
     this.vel.x += (target.x - this.vel.x) * k;
@@ -59,7 +97,7 @@ export class Player {
     }
     // Footsteps + head bob from distance travelled.
     const sp = this.speed;
-    const run = a.run && sp > PLAYER.WALK + 0.2;
+    const run = this.isRunning && sp > PLAYER.WALK + 0.2;
     if (sp > 0.4) {
       this.bob += dt * sp * (run ? 2.3 : 2.6);
       this.stepAcc += sp * dt;

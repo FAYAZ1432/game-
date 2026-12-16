@@ -1,5 +1,6 @@
-// Game orchestrator: boot, state machine (title -> play -> dead/win), room flow,
-// alarm + monster chase, door sealing, final collapse, settings and render loop.
+// Game orchestrator: boot, state machine (title -> play -> dead/win), opening chase to the
+// entrance, room flow, alarm + monster chase, door sealing, final collapse, layered dissection,
+// abilities (powers 1-4 + automatic shell + passive lungs), flashlight / X-ray, tension, settings, loop.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 import { Gallery } from './gallery.js';
@@ -10,8 +11,8 @@ import { Audio } from './audio.js';
 import { FX } from './fx.js';
 import { UI } from './ui.js';
 import * as M from './materials.js';
-import { ROOMS } from './content.js';
-import { ROOM, MONSTER, PLAYER, QUIZ, STORAGE_KEY } from './config.js';
+import { ROOMS, POWERS_INFO, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT } from './content.js';
+import { ROOM, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS } from './config.js';
 import { shuffle, toAr, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +31,16 @@ const fx = new FX(engine.scene);
 const gallery = new Gallery(engine);
 const monster = new Monster(engine.scene);
 const player = new Player(engine.camera, input, audio);
-engine.onQuality = (q) => gallery.applyQuality(q);
+engine.onQuality = (q) => {
+  gallery.applyQuality(q);
+  // High preset: the hand-held flashlight casts real shadows (pedestals/specimens throw silhouettes).
+  const fl = player.flash;
+  fl.castShadow = !!(q.shadows && q.bloom);
+  fl.shadow.mapSize.set(1024, 1024);
+  fl.shadow.camera.near = 0.2; fl.shadow.camera.far = 22;
+  fl.shadow.bias = -0.0005; fl.shadow.normalBias = 0.02;
+  if (fl.shadow.map) { fl.shadow.map.dispose(); fl.shadow.map = null; }
+};
 engine.setQuality(settings.quality);
 input.sensitivity = settings.sens;
 audio.volume = settings.vol;
@@ -39,12 +49,19 @@ player.shakeScale = settings.shake ? 1 : 0;
 ui.setMuteIcon(settings.muted);
 $('fps').classList.toggle('hidden', !settings.fps);
 
+const POWER_KEYS = { Digit1: 'dash', Digit2: 'web', Digit3: 'sting', Digit4: 'cloud' };
+const newStats = () => ({ answered: 0, firstTry: 0, deaths: 0, start: performance.now(), dissected: 0, powersUsed: 0 });
 const S = {
   phase: 'boot',      // boot | title | play | dead | win
-  room: 0,
-  chase: null,        // { t, spawned, final, skitterT, beatT }
+  room: 0,            // -1 = opening approach outside the entrance
+  chase: null,        // { t, spawned, final, opening, skitterT, beatT, growlT, quakeT }
   escape: null,       // final collapse timer
-  stats: { answered: 0, firstTry: 0, deaths: 0, start: 0 },
+  stats: newStats(),
+  powers: { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 },
+  abilities: [],      // [{ type, name, why, from, id }]
+  roomSnap: null,     // powers snapshot at room start (restored on death)
+  invulnT: 0,         // grace time after the shell blocks a catch
+  xray: false,
   paused: false,
 };
 
@@ -56,13 +73,14 @@ const center = new THREE.Vector2(0, 0);
 let hover = null;
 
 function objectives() {
+  if (S.room < 0) { ui.setObjectives([{ text: 'اهرب نحو مدخل المعرض!', state: 'active' }, { text: 'Shift للركض · تلفّت بالماوس لترى مطاردك', state: '' }]); return; }
   if (S.room >= ROOM.COUNT) { ui.setObjectives([{ text: 'اهرب بعيداً عن المعرض المنهار!', state: 'active' }]); return; }
   const r = curRoom(); if (!r) return;
   const v = r.exhibits.filter((e) => e.viewed).length, n = r.exhibits.length;
   const solved = r.quizState === 'solved';
   ui.setObjectives([
-    { text: `اطّلع على المعروضات (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
-    { text: 'أجب عن أسئلة لوحة الأسئلة', state: solved ? 'done' : v === n ? 'active' : '' },
+    { text: `شرّح المعروضات (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
+    { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : v === n ? 'active' : '' },
     { text: r.last ? 'اخرج من المعرض قبل أن ينهار!' : 'اهرب عبر الباب إلى الغرفة التالية', state: solved ? 'active' : '' },
   ]);
 }
@@ -84,15 +102,39 @@ function resetWorld() {
   fx.clear();
   monster.hide();
   audio.alarmStop();
+  audio.setProximity(0);
   ui.chase(false);
+  ui.tension(0);
   ui.resetDiscoveries();
   ui.togglePhone(false);
-  S.room = 0; S.chase = null; S.escape = null;
-  S.stats = { answered: 0, firstTry: 0, deaths: 0, start: performance.now() };
-  gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
-  gallery.alarm.intensity = 0; gallery.moon.intensity = 0;
-  engine.scene.fog.density = 0.045;
-  player.spawn(0, -2.5, 0);
+  S.chase = null; S.escape = null; S.invulnT = 0;
+  S.stats = newStats();
+  S.powers = { dash: 0, web: 0, sting: 0, cloud: 0, shell: 0 };
+  S.abilities = [];
+  player.staminaMax = PLAYER.STAMINA; player.regenMul = 1;
+  if (!player.flashOn) player.toggleFlash();
+  setXray(false, true);
+  ui.renderPowers(S.powers, S.abilities);
+  ui.chips(player.flashOn, S.xray);
+}
+
+// Opening: night field in front of the gallery, a giant arthropod bursts out behind the player.
+function startApproach() {
+  monster.hide();
+  fx.clear();
+  S.room = -1; S.chase = null; S.escape = null;
+  gallery.ensure(-1); gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
+  const r0 = gallery.room(0);
+  if (r0.sealed) { gallery.disposeRoom(0); gallery.ensure(0); gallery.focus(0); }
+  gallery.alarm.intensity = 0;
+  gallery.setMoon(1.1, true);
+  engine.scene.fog.density = 0.028;
+  player.spawn(0, APPROACH.START_Z, 0);
+  S.chase = { t: 0, spawned: false, final: false, opening: true, skitterT: 0, beatT: 0, growlT: 2, quakeT: 0 };
+  S.roomSnap = { ...S.powers };
+  audio.setTension(0.6);
+  ui.setRoom(-1);
+  objectives();
 }
 
 function startGame() {
@@ -101,13 +143,131 @@ function startGame() {
   ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings'].forEach((id) => ui.hide(id));
   ui.modal = null;
   resetWorld();
+  startApproach();
   S.phase = 'play';
   ui.show('hud');
-  ui.setRoom(0);
-  objectives();
   player.enabled = true;
   input.lock();
-  ui.toast('اطّلع على المعروضات ثم أجب عن الأسئلة لفتح الباب', 3800);
+  ui.toast('شيء ضخم يتحرك في الظلام خلفك… اركض نحو مدخل المعرض!', 3800);
+}
+
+// Player crossed the entrance: the shutter slams behind, the 10-room gallery begins.
+function enterGallery() {
+  const r0 = gallery.room(0);
+  r0.seal();
+  audio.slam();
+  audio.collapse(false);
+  audio.setTension(0);
+  audio.setProximity(0);
+  ui.tension(0);
+  ui.chase(false);
+  fx.rockfall(0, r0.z0 - 0.45, ROOM.DOOR_W + 1, 0.6, 26, { y: 4.5, big: 0.4 });
+  player.addTrauma(0.7);
+  ui.flash(0.2);
+  if (monster.state !== 'hidden') { monster.pin(); audio.roar(0.6); }
+  S.chase = null;
+  S.room = 0;
+  S.roomSnap = { ...S.powers };
+  gallery.setMoon(0, true);
+  engine.scene.fog.density = 0.045;
+  ui.setRoom(0);
+  objectives();
+  ui.toast('نجوت! أُغلقت البوابة خلفك. انقر على المعروضات لتشريحها واكتساب قدراتها', 4200);
+  setTimeout(() => { monster.hide(); if (S.room >= 0) gallery.disposeFront(); }, 1200);
+}
+
+// ---------- Dissection & abilities ----------
+const LEGEND = {
+  insect: [['#ff8a3d', 'القناة الهضمية'], ['#ff3344', 'القلب الظهري'], ['#4aa8ff', 'الحبل العصبي'], ['#ffe14d', 'أنابيب ملبيجي'], ['#f2f2f2', 'القصبات']],
+  arachnid: [['#ff8a3d', 'القناة الهضمية'], ['#ff3344', 'القلب الظهري'], ['#4aa8ff', 'الحبل العصبي'], ['#ffe14d', 'أنابيب ملبيجي'], ['#ff9ad5', 'الرئات الكتابية']],
+  crustacean: [['#ff8a3d', 'القناة الهضمية'], ['#ff3344', 'القلب الظهري'], ['#4aa8ff', 'الحبل العصبي'], ['#55d66b', 'الغدد الخضراء'], ['#ff9a8a', 'الخياشيم']],
+  myriapod: [['#ff8a3d', 'القناة الهضمية'], ['#ff3344', 'القلب الظهري'], ['#4aa8ff', 'الحبل العصبي'], ['#ffe14d', 'أنابيب ملبيجي'], ['#f2f2f2', 'القصبات']],
+};
+
+function dissectSteps(ex) {
+  const def = ex.def, group = ORGAN_GROUP[def.kind] || 'none';
+  const ab = ABILITY_BY_EXHIBIT[def.id];
+  const owned = S.abilities.some((a) => a.id === def.id);
+  const points = `<ul>${def.points.map((p) => `<li>${p}</li>`).join('')}</ul>`;
+  const info = ab && POWERS_INFO[ab.type];
+  const abilityHtml = ab ? `<div class="ability-card"><span class="ai">${info.icon}</span>
+      <h3>${owned ? 'قدرة مكتسبة سابقاً' : 'قدرة جديدة!'} ${ab.name}</h3>
+      <p><b>الأصل الحيوي:</b> ${ab.why}</p>
+      <p><b>${info.name}</b> (${/^\d$/.test(info.key) ? `المفتاح ${info.key}` : info.key}): ${info.desc}</p>
+      ${owned ? '<p class="owned">سُجّلت هذه القدرة في جوالك من قبل.</p>' : '<p class="owned">ستُسجَّل في جوالك (F).</p>'}</div>` : '';
+  if (!ex.dissectable) return [{ title: 'المعلومات', icon: '📋', html: points + abilityHtml }];
+  const legend = LEGEND[group] ? `<div class="legend">${LEGEND[group].map(([c, n]) => `<span><i style="background:${c}"></i>${n}</span>`).join('')}</div>` : '';
+  const organs = `${legend}<ul>${ORGAN_TEXT[group].map((t) => `<li>${t}</li>`).join('')}</ul>`;
+  if (group === 'none') {
+    return [
+      { title: 'الهيكل الخارجي', icon: '🦴', html: points, layer: 0 },
+      { title: 'الشفافية والقدرة', icon: '🧬', html: organs + abilityHtml, layer: 1 },
+    ];
+  }
+  return [
+    { title: 'الهيكل الخارجي', icon: '🦴', html: points, layer: 0 },
+    { title: 'تحت الكيوتكل', icon: '🔬', html: organs, layer: 1 },
+    { title: 'الأعضاء والقدرة', icon: '🧬', html: `${legend}<p class="muted">أُزيل الهيكل الخارجي بالكامل لتظهر الأجهزة الداخلية وحدها.</p>${abilityHtml}`, layer: 2 },
+  ];
+}
+
+function grantAbility(def) {
+  const ab = ABILITY_BY_EXHIBIT[def.id];
+  if (!ab || S.abilities.some((a) => a.id === def.id)) return;
+  S.abilities.push({ ...ab, id: def.id, from: def.name });
+  if (ab.type === 'lung') player.addLungs();
+  else S.powers[ab.type] = (S.powers[ab.type] || 0) + 1;
+  ui.renderPowers(S.powers, S.abilities);
+  ui.pulsePower(ab.type);
+  audio.power();
+  ui.toast(`${POWERS_INFO[ab.type].icon} اكتسبت «${ab.name}»: ${POWERS_INFO[ab.type].desc}`, 3400);
+}
+
+function setXray(on, silent = false) {
+  S.xray = on;
+  gallery.rooms.forEach((r) => r.setXray(on));
+  ui.chips(player.flashOn, on);
+  if (!silent) { audio.xray(on); ui.toast(on ? '🩻 الأشعة السينية: تظهر الأعضاء الداخلية لكل العينات' : 'أُطفئت الأشعة السينية', 1800); }
+}
+
+// Smoothly turn the camera toward a specimen, offset so it sits left of the docked panel.
+function aimAt(target) {
+  const dx = target.x - player.pos.x, dz = target.z - player.pos.z;
+  const yaw = Math.atan2(-dx, -dz) - (window.innerWidth > 700 ? 0.22 : 0);
+  const pitch = Math.atan2(target.y - PLAYER.EYE, Math.hypot(dx, dz));
+  S.look = { yaw: player.yaw + Math.atan2(Math.sin(yaw - player.yaw), Math.cos(yaw - player.yaw)), pitch: clamp(pitch, -1.2, 1.2) };
+}
+function updateLookAt(dt) {
+  const L = S.look; if (!L) return;
+  const k = 1 - Math.exp(-6 * dt);
+  player.setLook(player.yaw + (L.yaw - player.yaw) * k, player.pitch + (L.pitch - player.pitch) * k);
+  player.update(0, gallery.colliders()); // refresh camera transform only (dt = 0: no movement)
+  if (Math.abs(L.yaw - player.yaw) < 0.002 && Math.abs(L.pitch - player.pitch) < 0.002) S.look = null;
+}
+
+function monsterActive() { return monster.state === 'chase' || monster.state === 'emerge'; }
+
+function usePower(type) {
+  if (S.phase !== 'play' || ui.modal) return;
+  const info = POWERS_INFO[type];
+  if (!S.powers[type]) { audio.locked(); ui.toast(`لا تملك «${info.name}». شرّح عينات تمنحك هذه القدرة.`, 2200); return; }
+  const near = monsterActive() && monster.headPos.distanceTo(player.pos) < 18;
+  if (type !== 'dash' && !near) { audio.locked(); ui.toast('لا يوجد وحش قريب لاستخدام هذه القدرة عليه', 1800); return; }
+  S.powers[type]--;
+  S.stats.powersUsed++;
+  if (type === 'dash') { player.dash(); audio.dash(); ui.flash(0.08); }
+  else if (type === 'web') {
+    monster.slow(POWERS.WEB_TIME, POWERS.WEB_SLOW); audio.web();
+    fx.puff(monster.headPos.x, 0.8, monster.headPos.z, 50, 1.6);
+  } else if (type === 'sting') {
+    monster.stun(POWERS.STING_TIME); audio.sting(); audio.roar(0.5); ui.flash(0.15);
+  } else if (type === 'cloud') {
+    monster.confuse(POWERS.CLOUD_TIME); audio.cloud();
+    fx.puff(player.pos.x, 1.2, player.pos.z, 90, 2.5);
+  }
+  ui.renderPowers(S.powers, S.abilities);
+  ui.pulsePower(type);
+  ui.toast(`${info.icon} ${info.name}!`, 1200);
 }
 
 function interact() {
@@ -117,18 +277,30 @@ function interact() {
     const ex = it.exhibit;
     audio.critter(ex.def.sound);
     input.unlock();
-    ui.openInfo(ex.def, () => {
-      const first = r.markViewed(ex);
-      if (ui.discover(ex.def)) audio.discover();
-      if (first && r.allViewed) ui.toast('أحسنت! لوحة الأسئلة جاهزة الآن');
-      objectives();
-      lockPointer();
+    const steps = dissectSteps(ex);
+    aimAt(ex.target);
+    ex.spin = false; // hold the specimen still while it is being dissected
+    ui.openInfo(ex.def, {
+      steps,
+      onStep: (i) => { r.setLayer(ex, steps[i].layer ?? 0); player.addTrauma(0.05); },
+      onClose: () => {
+        S.look = null;
+        r.setLayer(ex, S.xray ? 1 : 0);
+        ex.spin = ex.def.kind !== 'board';
+        const first = r.markViewed(ex);
+        if (first && ex.dissectable) S.stats.dissected++;
+        if (ui.discover(ex.def)) audio.discover();
+        grantAbility(ex.def);
+        if (first && r.allViewed) setTimeout(() => ui.toast('أحسنت! لوحة أسئلة الباب جاهزة الآن'), 1500);
+        objectives();
+        lockPointer();
+      },
     });
-  } else if (it.type === 'terminal') {
+  } else if (it.type === 'terminal' || (it.type === 'door' && r.doorState === 'locked' && r.allViewed && r.quizState !== 'solved')) {
     if (r.quizState === 'solved') { ui.toast('تم حل أسئلة هذه الغرفة. اهرب عبر الباب!'); return; }
     if (!r.allViewed) {
       audio.locked();
-      ui.toast(`اطّلع على جميع المعروضات أولاً (${toAr(r.exhibits.filter((e) => e.viewed).length)}/${toAr(r.exhibits.length)})`);
+      ui.toast(`شرّح جميع المعروضات أولاً (${toAr(r.exhibits.filter((e) => e.viewed).length)}/${toAr(r.exhibits.length)})`);
       return;
     }
     audio.click();
@@ -142,7 +314,7 @@ function interact() {
       onClose: () => lockPointer(),
     });
   } else if (it.type === 'door') {
-    if (r.doorState === 'locked') { audio.locked(); ui.toast('الباب مقفل. أجب عن أسئلة لوحة الأسئلة لفتحه'); }
+    if (r.doorState === 'locked') { audio.locked(); ui.toast(`الباب مقفل. شرّح المعروضات (${toAr(r.exhibits.filter((e) => e.viewed).length)}/${toAr(r.exhibits.length)}) ثم أجب عن أسئلته`); }
   }
 }
 
@@ -154,8 +326,24 @@ function solveRoom(r) {
   audio.setTension(1);
   ui.chase(true);
   ui.toast(r.last ? 'الإنذار! المعرض ينهار… اركض نحو المخرج!' : 'انطلق جرس الإنذار! شيء ضخم يستيقظ…', 3200);
-  S.chase = { t: 0, spawned: false, final: r.last, skitterT: 0, beatT: 0, quakeT: 0 };
+  S.chase = { t: 0, spawned: false, final: r.last, opening: false, skitterT: 0, beatT: 0, growlT: 3, quakeT: 0 };
   objectives();
+  if (r.last) setTimeout(() => { if (S.chase?.final) ui.toast('المطاردة الأخيرة! استخدم قدراتك 1-4 لصد الوحش وإبطائه', 3600); }, 3400);
+}
+
+function spawnOpeningMonster() {
+  const z = Math.min(APPROACH.MONSTER_Z - 2, player.pos.z + 20);
+  const pos = new THREE.Vector3((Math.random() - 0.5) * 6, 0, z);
+  monster.spawn(pos, new THREE.Vector3(0, 0, -1));
+  monster.opening = true;
+  fx.puff(pos.x, 1, pos.z, 70, 2.5);
+  fx.rockfall(pos.x, pos.z, 3, 3, 24, { y: 0.5, burst: 4, dir: new THREE.Vector3(0, 0, -1) });
+  audio.burst();
+  setTimeout(() => audio.roar(), 200);
+  player.addTrauma(0.5);
+  ui.flash(0.2);
+  ui.chase(true);
+  ui.toast('انفجرت الأرض خلفك! اركض!', 2200);
 }
 
 function spawnMonster() {
@@ -201,6 +389,8 @@ function enterNext() {
   audio.collapse(false);
   audio.alarmStop();
   audio.setTension(0);
+  audio.setProximity(0);
+  ui.tension(0);
   ui.chase(false);
   fx.rockfall(0, next.z0 - 0.45, ROOM.DOOR_W + 1, 0.6, 26, { y: 4.5, big: 0.4 });
   player.addTrauma(0.7);
@@ -216,19 +406,24 @@ function enterNext() {
   setTimeout(() => {
     monster.hide();
     gallery.disposeRoom(prevIdx);
-    gallery.ensure(S.room + 1);
+    const nr = gallery.ensure(S.room + 1);
+    if (S.xray && nr && nr.setXray) nr.setXray(true);
   }, 900);
+  S.roomSnap = { ...S.powers };
 }
 
 function finalCollapse() {
   const ext = gallery.exterior;
   gallery.current = ROOM.COUNT;
+  gallery.setMoon(0, false);
   ext.startCollapse();
   monster.pin();
   audio.alarmStop();
   audio.collapse(true);
   audio.roar(0.9);
   ui.chase(false);
+  audio.setProximity(0);
+  ui.tension(0);
   ui.setRoom(ROOM.COUNT);
   objectives();
   player.addTrauma(1);
@@ -251,9 +446,14 @@ function die() {
   audio.alarmStop();
   audio.roar(1);
   audio.setTension(0);
+  audio.setProximity(0);
+  ui.tension(0);
   ui.chase(false);
   ui.flash(0.8);
   input.unlock();
+  $('dead-msg').textContent = S.room < 0
+    ? 'أمسك بك قبل أن تبلغ البوابة! ستبدأ المطاردة من جديد.'
+    : 'ستعود إلى بداية الغرفة الحالية، وتُخلط أسئلتها من جديد، وتستعيد قدراتك كما كانت عند دخولها.';
   ui.show('screen-dead');
   ui.modal = 'dead';
 }
@@ -263,6 +463,17 @@ function retryRoom() {
   ui.modal = null;
   monster.hide();
   fx.clear();
+  S.invulnT = 0;
+  if (S.roomSnap) S.powers = { ...S.roomSnap };
+  ui.renderPowers(S.powers, S.abilities);
+  if (S.room < 0) {
+    startApproach();
+    S.phase = 'play';
+    player.enabled = true;
+    input.lock();
+    ui.toast('اركض نحو البوابة! استخدم Shift بحكمة: الطاقة محدودة');
+    return;
+  }
   const r = curRoom();
   r.closeDoorInstant();
   r.resetQuiz();
@@ -282,11 +493,12 @@ function win() {
   input.unlock();
   const secs = Math.round((performance.now() - S.stats.start) / 1000);
   const acc = S.stats.answered ? Math.round((S.stats.firstTry / S.stats.answered) * 100) : 100;
-  $('win-stats').innerHTML = `
-    <div><b>${toAr(Math.floor(secs / 60))}:${toAr(String(secs % 60).padStart(2, '0'))}</b>الزمن</div>
-    <div><b>${toAr(acc)}٪</b>دقة الإجابات</div>
-    <div><b>${toAr(S.stats.deaths)}</b>مرات الإمساك بك</div>
-    <div><b>${toAr(ui.discovered.size)}/${toAr(ui.allExhibits.length)}</b>المكتشفات</div>`;
+  ui.winSummary({
+    time: `${toAr(Math.floor(secs / 60))}:${toAr(String(secs % 60).padStart(2, '0'))}`,
+    acc, deaths: S.stats.deaths, answered: S.stats.answered,
+    found: ui.discovered.size, total: ui.allExhibits.length,
+    dissected: S.stats.dissected, powersUsed: S.stats.powersUsed, abilities: S.abilities,
+  });
   ui.show('screen-win');
   ui.modal = 'win';
 }
@@ -294,15 +506,15 @@ function win() {
 // ---------- Per-frame ----------
 function updateHover() {
   hover = null;
-  if (!input.locked || ui.modal) { ui.hint(null); return; }
+  if (!input.locked || ui.modal || S.room < 0) { ui.hint(null); return; }
   raycaster.setFromCamera(center, engine.camera);
   const hit = raycaster.intersectObjects(gallery.hits(), false)[0];
   if (hit) {
     hover = hit.object;
     const it = hover.userData.interact;
-    if (it.type === 'exhibit') ui.hint(`🖱️ ${it.exhibit.def.name}${it.exhibit.viewed ? ' ✓' : ''}`);
-    else if (it.type === 'terminal') ui.hint(it.room.quizState === 'solved' ? '✔ تم الحل' : '🖱️ لوحة الأسئلة');
-    else if (it.type === 'door') ui.hint(it.room.doorState === 'locked' ? '🔒 باب مقفل' : null);
+    if (it.type === 'exhibit') ui.hint(`${it.exhibit.dissectable ? '🔪 شرّح' : '🖱️ اقرأ'}: ${it.exhibit.def.name}${it.exhibit.viewed ? ' ✓' : ''}`);
+    else if (it.type === 'terminal') ui.hint(it.room.quizState === 'solved' ? '✔ تم الحل' : '🖱️ لوحة أسئلة الباب');
+    else if (it.type === 'door') ui.hint(it.room.doorState !== 'locked' ? null : it.room.allViewed ? '🖱️ أجب عن أسئلة الباب لفتحه' : '🔒 باب مقفل: شرّح المعروضات أولاً');
   } else ui.hint(null);
 }
 
@@ -311,11 +523,33 @@ function updateChase(dt) {
   const c = S.chase;
   if (!c) return;
   c.t += dt;
-  gallery.alarm.intensity = Math.sin(c.t * 7) > 0 ? 26 : 3;
-  if (!c.spawned && c.t > MONSTER.SPAWN_DELAY) { c.spawned = true; spawnMonster(); }
+  if (!c.opening) gallery.alarm.intensity = Math.sin(c.t * 7) > 0 ? 26 : 3;
+  const delay = c.opening ? MONSTER.OPENING_DELAY : MONSTER.SPAWN_DELAY;
+  if (!c.spawned && c.t > delay) { c.spawned = true; c.opening ? spawnOpeningMonster() : spawnMonster(); }
   if (!c.spawned) return;
   const dist = monster.update(dt, player.pos, gallery.colliders());
-  if (monster.state === 'chase' && dist < MONSTER.CATCH) { die(); return; }
+  S.invulnT = Math.max(0, S.invulnT - dt);
+  if (monster.state === 'chase' && !monster.disabled && dist < MONSTER.CATCH && S.invulnT <= 0) {
+    if (S.powers.shell > 0) {
+      // Chitin shield: absorbs the catch, stuns the monster, short grace period to break away.
+      S.powers.shell--;
+      S.stats.powersUsed++;
+      S.invulnT = POWERS.SHELL_STUN + 0.6;
+      monster.stun(POWERS.SHELL_STUN);
+      audio.shield();
+      ui.flash(0.45);
+      player.addTrauma(0.6);
+      ui.renderPowers(S.powers, S.abilities);
+      ui.pulsePower('shell');
+      ui.toast('🛡️ صدّ الدرع الكايتيني الإمساكة! اهرب الآن!', 2200);
+    } else { die(); return; }
+  }
+  // Tension: overlay + proximity drone scale with distance.
+  const tk = clamp(1 - (dist - MONSTER.CATCH) / 15, 0, 1);
+  ui.tension(monster.disabled ? tk * 0.4 : tk);
+  audio.setProximity(tk);
+  c.growlT -= dt;
+  if (c.growlT <= 0 && dist < 16) { c.growlT = 2.5 + Math.random() * 3.5; audio.growl(tk, clamp(_toM.dot(_right) / Math.max(1, dist), -1, 1)); }
   // Positional cues
   _toM.subVectors(monster.headPos, player.pos); _toM.y = 0;
   _right.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
@@ -334,8 +568,10 @@ function updateChase(dt) {
 function updatePlay(dt, t) {
   const r = curRoom();
   player.update(dt, gallery.colliders());
+  ui.stamina(player.staminaK, player.exhausted, player.dashT > 0);
   updateHover();
-  if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
+  if (S.room < 0) { if (player.pos.z < -1.5) enterGallery(); }
+  else if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
   updateChase(dt);
   if (S.escape) {
     S.escape.t += dt;
@@ -346,7 +582,7 @@ function updatePlay(dt, t) {
       player.yaw += d * Math.min(1, dt * 2.5);
       player.pitch += (0.18 - player.pitch) * Math.min(1, dt * 2.5);
     }
-    gallery.moon.intensity = Math.min(1.2, S.escape.t * 0.5);
+    gallery.setMoon(Math.min(1.2, S.escape.t * 0.5), false);
     engine.scene.fog.density = Math.max(0.018, engine.scene.fog.density - dt * 0.01);
     if (S.escape.t > 5.5) { S.escape = null; win(); }
   }
@@ -370,6 +606,7 @@ engine.renderer.setAnimationLoop(() => {
   const simulate = S.phase === 'play' && !ui.modal && !S.paused;
   if (S.phase === 'title' || S.phase === 'boot') updateTitle(t);
   if (simulate) updatePlay(dt, t);
+  else if (S.look && ui.modal === 'info') updateLookAt(dt);
   gallery.update(simulate || S.phase === 'title' ? dt : 0, t);
   fx.update(simulate || S.phase === 'win' ? dt : 0);
   engine.render();
@@ -393,6 +630,10 @@ input.on('click', () => {
 input.on('key', (code) => {
   if (code === 'KeyM') toggleMute();
   if (code === 'KeyF' && S.phase === 'play' && (!ui.modal || ui.modal === 'pause')) ui.togglePhone();
+  if (S.phase !== 'play' || ui.modal) return;
+  if (POWER_KEYS[code]) usePower(POWER_KEYS[code]);
+  if (code === 'KeyQ') { const on = player.toggleFlash(); audio.flashClick(on); ui.chips(on, S.xray); }
+  if (code === 'KeyX' && S.room >= 0 && S.room < ROOM.COUNT) setXray(!S.xray);
 });
 input.on('lock', (locked) => {
   if (locked) { if (ui.modal === 'pause') { ui.hide('screen-pause'); ui.modal = null; } return; }
@@ -447,6 +688,6 @@ $('btn-restart').onclick = () => startGame();
 $('btn-retry').onclick = retryRoom;
 $('btn-again').onclick = startGame;
 
-if (DEBUG) Object.assign(window, { __game: { engine, gallery, monster, player, S, ui, fx, solveRoom, startGame, enterNext, curRoom } });
+if (DEBUG) Object.assign(window, { __game: { engine, gallery, monster, player, S, ui, fx, audio, solveRoom, startGame, enterNext, enterGallery, curRoom, usePower, grantAbility, setXray, interactWith: (o) => { hover = o; interact(); } } });
 
 boot();

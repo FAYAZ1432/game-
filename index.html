@@ -25,6 +25,7 @@
   <!-- Screen FX overlays -->
   <div id="vignette"></div>
   <div id="alarm-overlay"></div>
+  <div id="tension"></div>
   <div id="flash"></div>
 
   <!-- HUD -->
@@ -37,10 +38,16 @@
     <div id="quick-bar">
       <button id="btn-mute" class="icon-btn" title="كتم الصوت (M)">🔊</button>
       <button id="btn-settings" class="icon-btn" title="الإعدادات">⚙️</button>
+      <span id="chip-flash" class="chip on" title="الكشاف (Q)">🔦</span>
+      <span id="chip-xray" class="chip" title="الأشعة السينية (X)">🩻</span>
     </div>
     <div id="crosshair"><span></span></div>
     <div id="interact-hint"></div>
     <div id="chase-banner" class="hidden">اهرب! اضغط Shift للركض</div>
+    <div id="bottom-hud">
+      <div id="powers"></div>
+      <div id="stamina" title="طاقة الركض"><div></div></div>
+    </div>
     <div id="fps" class="hidden"></div>
     <div id="toast"></div>
   </div>
@@ -54,7 +61,15 @@
       <div id="phone-count">٠ / ٠</div>
     </header>
     <div id="phone-progress"><div></div></div>
-    <ul id="phone-list"></ul>
+    <div class="phone-scroll">
+      <section id="phone-powers">
+        <div class="ph-sec">🧬 القدرات المكتسبة <small>(1-4 للاستخدام)</small></div>
+        <div id="phone-power-grid"></div>
+        <ul id="phone-abilities"></ul>
+      </section>
+      <div class="ph-sec">📖 المكتشفات</div>
+      <ul id="phone-list"></ul>
+    </div>
     <footer class="phone-foot">اضغط <kbd>F</kbd> للإغلاق</footer>
   </aside>
   <div id="phone-ping" class="hidden">📱 اكتشاف جديد!</div>
@@ -64,14 +79,17 @@
     <div class="title-wrap">
       <div class="title-kicker">أحياء ١ · فصل المفصليات</div>
       <h1>معرض المفصليات<span>الهروب الأخير</span></h1>
-      <p class="title-lead">عشر غرف مظلمة، معروضات تشريحية، وأسئلة تفتح الأبواب… وشيء ضخم يستيقظ كلما فُتح باب.</p>
+      <p class="title-lead">مفصليٌّ عملاق يطاردك إلى بوابة المعرض. عشر غرف مظلمة، عينات تشرّحها طبقةً طبقة لتكسب قدراتها، وأسئلة تفتح الأبواب… وشيء ضخم يستيقظ كلما فُتح باب.</p>
       <div class="controls-grid">
         <div><span dir="ltr"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>الحركة</span></div>
-        <div><kbd>Shift</kbd><span>الركض</span></div>
-        <div><kbd>🖱️ يسار</kbd><span>التفاعل</span></div>
+        <div><kbd>Shift</kbd><span>الركض (طاقة محدودة)</span></div>
+        <div><kbd>🖱️ يسار</kbd><span>التفاعل والتشريح</span></div>
+        <div><kbd>🖱️ تحريك</kbd><span>التلفت للخلف</span></div>
+        <div><span dir="ltr"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd></span><span>القدرات</span></div>
         <div><kbd>F</kbd><span>الجوال</span></div>
+        <div><kbd>Q</kbd><span>الكشاف</span></div>
+        <div><kbd>X</kbd><span>الأشعة السينية</span></div>
         <div><kbd>M</kbd><span>كتم الصوت</span></div>
-        <div><kbd>Esc</kbd><span>إيقاف مؤقت</span></div>
       </div>
       <div class="title-actions">
         <button id="btn-start" class="btn primary">ابدأ الاستكشاف</button>
@@ -134,8 +152,12 @@
       <div class="info-tag" id="info-tag"></div>
       <h2 id="info-title"></h2>
       <div id="info-sci" class="muted"></div>
-      <ul id="info-points"></ul>
-      <button id="btn-info-close" class="btn primary">فهمت ✓</button>
+      <ol id="info-steps"></ol>
+      <div id="info-body"></div>
+      <div class="info-actions">
+        <button id="btn-info-next" class="btn primary">🔪 التالي</button>
+        <button id="btn-info-close" class="btn primary hidden">فهمت ✓</button>
+      </div>
     </div>
   </section>
 
@@ -161,7 +183,7 @@
   <section id="screen-dead" class="screen hidden">
     <div class="panel narrow dead">
       <h2>أمسك بك المفصلي العملاق!</h2>
-      <p>ستعود إلى بداية الغرفة الحالية، وتُخلط أسئلتها من جديد لتفتح الباب مرة أخرى.</p>
+      <p id="dead-msg">ستعود إلى بداية الغرفة الحالية، وتُخلط أسئلتها من جديد لتفتح الباب مرة أخرى.</p>
       <button id="btn-retry" class="btn primary">حاول مجدداً</button>
     </div>
   </section>
@@ -173,6 +195,8 @@
       <h2>انهار المعرض… وخرجت سالماً</h2>
       <p class="muted">أتممت الغرف العشر لفصل المفصليات.</p>
       <div id="win-stats"></div>
+      <div class="win-sec">القدرات التي اكتسبتها من التشريح</div>
+      <div id="win-abilities"></div>
       <button id="btn-again" class="btn primary">العب مرة أخرى</button>
     </div>
   </section>

@@ -250,4 +250,83 @@ export class Audio {
   setTension(k) { // 0 calm .. 1 chase: swell the drone
     if (this.ambGain) this.ambGain.gain.setTargetAtTime(0.35 + k * 0.4, this.t, 0.5);
   }
+
+  // Proximity layer: a dissonant tremolo cluster whose level/brightness follows monster distance (0 far .. 1 touching).
+  setProximity(k) {
+    if (!this.ctx) return;
+    if (!this.prox) {
+      const ctx = this.ctx;
+      const out = ctx.createGain(); out.gain.value = 0;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 300; lp.Q.value = 4;
+      const trem = ctx.createOscillator(); trem.frequency.value = 5; const tg = ctx.createGain(); tg.gain.value = 0.4;
+      const amp = ctx.createGain(); amp.gain.value = 0.6;
+      trem.connect(tg).connect(amp.gain);
+      [73.4, 77.8, 110, 116.5].forEach((f) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; o.connect(amp); o.start(); });
+      amp.connect(lp).connect(out).connect(this.amb);
+      trem.start();
+      this.prox = { out, lp, trem };
+    }
+    const t = this.t, kk = Math.max(0, Math.min(1, k));
+    this.prox.out.gain.setTargetAtTime(kk * kk * 0.22, t, 0.25);
+    this.prox.lp.frequency.setTargetAtTime(250 + kk * 1600, t, 0.25);
+    this.prox.trem.frequency.setTargetAtTime(4 + kk * 9, t, 0.25);
+  }
+
+  // Low guttural growl panned toward the monster.
+  growl(near = 0.5, pan = 0) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t, dur = 0.9 + Math.random() * 0.5;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(48 + Math.random() * 10, t0); o.frequency.linearRampToValueAtTime(38, t0 + dur);
+    const am = ctx.createOscillator(); am.frequency.value = 28; const amg = ctx.createGain(); amg.gain.value = 0.5;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.35 * near + 0.02, t0 + 0.15); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    const vca = ctx.createGain(); vca.gain.value = 0.5; am.connect(amg).connect(vca.gain);
+    const sh = ctx.createWaveShaper(); sh.curve = this.curve;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700;
+    const p = ctx.createStereoPanner(); p.pan.value = pan;
+    o.connect(vca).connect(sh).connect(lp).connect(g).connect(p).connect(this.sfx);
+    o.start(t0); am.start(t0); o.stop(t0 + dur); am.stop(t0 + dur);
+  }
+
+  // Exhausted breathing: a few filtered-noise inhale/exhale pairs.
+  pant() {
+    for (let i = 0; i < 4; i++) {
+      this._noise(0.32, { type: 'bandpass', freq: 900, q: 0.9, gain: 0.16, attack: 0.08, decay: 0.32, when: i * 0.62, out: this.ui });
+      this._noise(0.26, { type: 'bandpass', freq: 1500, q: 0.8, gain: 0.11, attack: 0.05, decay: 0.26, when: i * 0.62 + 0.33, out: this.ui });
+    }
+  }
+
+  // ----- Powers / tools -----
+  dash() {
+    this._noise(0.6, { type: 'bandpass', freq: 400, q: 1.2, gain: 0.45, attack: 0.03, decay: 0.6, sweepTo: 3200 });
+    this._tone(120, 0.4, { type: 'triangle', gain: 0.2, slideTo: 380 });
+  }
+  web() {
+    for (let i = 0; i < 6; i++) this._noise(0.12, { type: 'bandpass', freq: 600 + i * 150, q: 6, gain: 0.25, when: i * 0.05, sweepTo: 300 });
+    this._tone(900, 0.5, { type: 'sine', gain: 0.1, slideTo: 2400, when: 0.05 });
+  }
+  sting() {
+    this._tone(2400, 0.08, { type: 'square', gain: 0.2, slideTo: 600 });
+    this._noise(0.4, { type: 'highpass', freq: 2500, gain: 0.3, decay: 0.4, when: 0.03 });
+    for (let i = 0; i < 10; i++) this._tone(3000 + Math.random() * 2000, 0.03, { type: 'square', gain: 0.06, when: 0.05 + i * 0.03 });
+  }
+  cloud() {
+    this._noise(1.6, { type: 'bandpass', freq: 2500, q: 0.5, gain: 0.35, attack: 0.05, decay: 1.6, sweepTo: 600 });
+    this._noise(0.9, { type: 'lowpass', freq: 400, gain: 0.25, attack: 0.1, decay: 0.9 });
+  }
+  shield() {
+    this.metalHit(0, 0.7);
+    this._noise(0.5, { type: 'highpass', freq: 1800, gain: 0.4, decay: 0.5 });
+    [880, 1320, 1760].forEach((f, i) => this._tone(f, 0.6, { type: 'triangle', gain: 0.12, when: 0.05 + i * 0.04 }));
+  }
+  flashClick(on) { this._tone(on ? 2200 : 1600, 0.025, { out: this.ui, gain: 0.15, type: 'square' }); this._noise(0.02, { type: 'highpass', freq: 4000, gain: 0.08, out: this.ui }); }
+  xray(on) {
+    this._tone(on ? 300 : 1200, 0.35, { out: this.ui, gain: 0.12, type: 'sine', slideTo: on ? 1200 : 300 });
+    this._noise(0.3, { type: 'bandpass', freq: 3000, q: 2, gain: 0.06, out: this.ui });
+  }
+  scalpel() {
+    this._noise(0.28, { type: 'bandpass', freq: 5000, q: 3, gain: 0.22, attack: 0.02, decay: 0.28, sweepTo: 2500, out: this.ui });
+    this._noise(0.08, { type: 'lowpass', freq: 700, gain: 0.18, when: 0.22, out: this.ui });
+  }
+  power() { [392, 523, 659, 784, 1046].forEach((f, i) => this._tone(f, 0.3, { out: this.ui, gain: 0.14, type: 'triangle', when: i * 0.06 })); }
 }

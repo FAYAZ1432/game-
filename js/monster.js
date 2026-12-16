@@ -179,8 +179,16 @@ export class Monster {
     this.root.visible = true;
     this.eyeLight.intensity = 3;
     this.pinned = 0;
+    this.stunT = 0; this.slowT = 0; this.confuseT = 0; this.slowK = 1;
+    this.opening = false;
     this._pose(0);
   }
+
+  // ----- Player powers -----
+  stun(t) { this.stunT = Math.max(this.stunT, t); }
+  slow(t, k) { this.slowT = Math.max(this.slowT, t); this.slowK = k; }
+  confuse(t) { this.confuseT = Math.max(this.confuseT, t); this.confuseDir = this.heading + Math.PI + (Math.random() - 0.5) * 1.2; }
+  get disabled() { return this.stunT > 0; }
 
   hide() {
     this.state = 'hidden';
@@ -209,8 +217,13 @@ export class Monster {
       this.speed = 2.2;
       if (this.stateT > MONSTER.ROAR_TIME) { this.state = 'chase'; this.speed = MONSTER.START_SPEED; }
     } else if (this.state === 'chase') {
+      this.stunT = Math.max(0, this.stunT - dt);
+      this.slowT = Math.max(0, this.slowT - dt);
+      this.confuseT = Math.max(0, this.confuseT - dt);
       this.speed = Math.min(MONSTER.MAX_SPEED, this.speed + MONSTER.RAMP * dt);
-      let desired = Math.atan2(toP.x, toP.z);
+      if (this.stunT > 0) this.speed = Math.max(0, this.speed - 20 * dt);
+      else if (this.slowT > 0) this.speed = Math.min(this.speed, MONSTER.MAX_SPEED * this.slowK);
+      let desired = this.confuseT > 0 ? this.confuseDir : Math.atan2(toP.x, toP.z);
       // Probe ahead; if the probe sits in an obstacle, bend the heading around it.
       const probe = V(head.x + Math.sin(this.heading) * 1.6, 0, head.z + Math.cos(this.heading) * 1.6);
       for (const c of colliders) {
@@ -260,7 +273,7 @@ export class Monster {
   _pose(dt, player, dist = 10) {
     const N = this.N, t = this.time;
     const gait = this.speed * 1.6 + 2;
-    const writhe = this.state === 'pinned' ? Math.sin(t * 25) * 0.15 : 0;
+    const writhe = this.state === 'pinned' || this.stunT > 0 ? Math.sin(t * 25) * 0.15 : 0;
     let li = 0, ki = 0;
     for (let i = 0; i < N; i++) {
       const p = this.segs[i];
@@ -337,7 +350,7 @@ export class Monster {
       c.base.rotation.x = -0.15 + Math.sin(t * 2 + c.side) * 0.12 - close * 0.3;
     }
     this.antennae.forEach((a, k) => { a.rotation.set(Math.sin(t * 2.2 + k) * 0.2, Math.sin(t * 1.7 + k * 2) * 0.25, 0); });
-    this.eyeLight.intensity = 2.5 + Math.sin(t * 9) * 0.8;
+    this.eyeLight.intensity = this.stunT > 0 ? 0.6 : 2.5 + Math.sin(t * 9) * 0.8;
   }
 
   _bone(im, i, a, b, r) {

@@ -51,6 +51,7 @@ export class Teacher {
     this.talkT = 0; this.gest = null; this.gestT = 0; this.gestDur = 1;
     this.fallT = -1; this.fallSide = 1; this.dead = false; this.dimT = -1;
     this.lanternK = 1;
+    this.hold = null;  // held pose: 'lantern' (raised to the face) | 'brace' (cane jammed into the jaws)
   }
 
   _build() {
@@ -178,7 +179,7 @@ export class Teacher {
   show(on) {
     this.root.visible = on;
     if (!on) this.light.intensity = 0;
-    if (on) { this.dead = false; this.fallT = -1; this.dimT = -1; this.lanternK = 1; this.root.rotation.set(0, this.yaw, 0); this.hips.position.y = 0.93; this.gest = null; this.knifeProp.visible = false; this.cane.visible = true; this.flame.visible = true; }
+    if (on) { this.dead = false; this.fallT = -1; this.dimT = -1; this.lanternK = 1; this.hold = null; this.root.rotation.set(0, this.yaw, 0); this.hips.position.y = 0.93; this.gest = null; this.knifeProp.visible = false; this.cane.visible = true; this.flame.visible = true; }
   }
   get visible() { return this.root.visible; }
   get pos() { return this.root.position; }
@@ -186,7 +187,7 @@ export class Teacher {
   walkTo(x, z, speed = 1.1, onArrive = null) { this.walk = { x, z, speed, onArrive }; }
   say(dur) { this.talkT = Math.max(this.talkT, dur); }
   gesture(name, dur = 1.6) { this.gest = name; this.gestT = 0; this.gestDur = dur; if (name === 'give') { this.knifeProp.visible = true; this.cane.visible = false; } }
-  fall(side = 1) { this.fallT = 0; this.fallSide = side; this.walk = null; this.speed = 0; this.gest = null; }
+  fall(side = 1) { this.fallT = 0; this.fallSide = side; this.walk = null; this.speed = 0; this.gest = null; this.hold = null; }
   dim() { this.dimT = 0; this.dead = true; }
   get collider() {
     if (!this.root.visible || this.fallT >= 0) return null;
@@ -233,6 +234,11 @@ export class Teacher {
     const [Lt, Rt] = this.arms;
     let lsx = -0.55 + sw * 0.12 * amp, lel = -0.9, rsx = -0.25 - sw * 0.2 * amp, rel = -0.35, rsz = 0.08, lsz = -0.12;
     if (run) { lsx = -0.3 + sw * 0.6; rsx = -0.3 - sw * 0.6; lel = -1.2; rel = -1.2; }
+    if (this.hold === 'lantern') { lsx = -1.42; lel = -1.25; lsz = -0.18; }
+    else if (this.hold === 'brace') {      // both arms up and forward, straining (trembling)
+      const tr = Math.sin(t * 31) * 0.04;
+      lsx = rsx = -1.75 + tr; lel = rel = -0.4; lsz = 0.14; rsz = -0.14;
+    }
     if (this.gest) {
       this.gestT += dt;
       const u = clamp(this.gestT / this.gestDur, 0, 1), k = Math.sin(Math.PI * Math.min(1, u * 1.15)) ** 0.7;
@@ -246,7 +252,7 @@ export class Teacher {
     Lt.sh.rotation.set(lsx, 0, lsz); Lt.el.rotation.x = lel;
     Rt.sh.rotation.set(rsx, 0, rsz); Rt.el.rotation.x = rel;
     this.lantern.rotation.x = -(lsx + lel) + Math.sin(t * 2.1) * 0.05; // lantern hangs plumb, sways
-    this.cane.rotation.x = -(rsx + rel) * (this.gest ? 0.2 : 1) + sw * 0.25 * amp;
+    this.cane.rotation.x = this.hold === 'brace' ? -(rsx + rel) - 2.2 : -(rsx + rel) * (this.gest ? 0.2 : 1) + sw * 0.25 * amp;
     // Head look-at (yaw/pitch toward the target, limited like an old neck).
     this.root.rotation.y = this.yaw;
     if (this.fallT < 0) {

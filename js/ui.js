@@ -9,6 +9,7 @@ import { toAr, shuffle } from './util.js';
 const $ = (id) => document.getElementById(id);
 const LETTERS = ['أ', 'ب', 'ج', 'د'];
 const clock = () => { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const timecode = () => new Date().toTimeString().slice(0, 8);
 
 export class UI {
   constructor(audio) {
@@ -112,6 +113,30 @@ export class UI {
     el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
   }
   letterbox(on) { $('letterbox').classList.toggle('on', on); document.body.classList.toggle('cine', on); }
+
+  // ----- CCTV feed frame (the 3D feed itself is drawn by the engine inside cctvRect()) -----
+  cctv(on, label = '') {
+    const el = $('cctv');
+    if (label) $('cc-cam').textContent = label;
+    clearTimeout(this._ccT);
+    if (on) {
+      el.classList.add('on'); el.classList.remove('live');
+      el.setAttribute('aria-hidden', 'false');
+      this._ccT = setTimeout(() => el.classList.add('live'), 280);   // static clears: picture comes up
+      $('cc-time').textContent = timecode();
+      if (!this._ccClock) this._ccClock = setInterval(() => { $('cc-time').textContent = timecode(); }, 250);
+    } else {
+      el.classList.remove('live', 'talk');
+      el.setAttribute('aria-hidden', 'true');
+      this._ccT = setTimeout(() => el.classList.remove('on'), 220);
+      clearInterval(this._ccClock); this._ccClock = null;
+    }
+  }
+  cctvTalk(on) { $('cctv').classList.toggle('talk', on); }
+  cctvRect() {
+    const r = $('cctv-view').getBoundingClientRect();
+    return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  }
   fade(alpha, secs = 1.2) { const f = $('fade'); f.style.transitionDuration = `${secs}s`; f.style.opacity = alpha; }
 
   // ----- Final fight HUD -----
@@ -219,11 +244,13 @@ export class UI {
     $('phone-title').textContent = tab === 'msgs' ? 'الرسائل' : tab === 'powers' ? 'القدرات العلمية' : 'سجل المفصليات';
     if (tab === 'msgs') { this.unread = 0; this._badge(); }
   }
-  // A message from the teacher arrives on the phone (notification + unread badge).
-  message(text) {
+  // A message from the teacher arrives on the phone (notification + unread badge). silent: just logged
+  // (what he said over the CCTV, kept for re-reading).
+  message(text, silent = false) {
     this.msgs.push({ text, time: clock() });
     $('phone-msgs').insertAdjacentHTML('beforeend', `<li><b>${TEACHER}</b>${text}<time>${clock()}</time></li>`);
     if (!(this.phoneOpen && this.tab === 'msgs')) { this.unread++; this._badge(); }
+    if (silent) return;
     this._ping(`💬 ${TEACHER}: ${text.length > 60 ? text.slice(0, 58) + '…' : text}`, 'رسالة جديدة · اضغط F');
     this.audio.message();
   }

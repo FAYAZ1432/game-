@@ -15,7 +15,8 @@ const _bx = V(), _by = V(), _bz = V();
 const UP = V(0, 1, 0);
 const SIDES = [-1, 1];
 // Final-hall fight states (corridor chases use emerge -> chase -> pinned).
-const FIGHT_STATES = new Set(['stalk', 'windup', 'lunge', 'recover', 'stunned', 'dying', 'dead']);
+// lure / grapple: the teacher's sacrifice (it charges him, then holds him in its jaws, rearing up).
+const FIGHT_STATES = new Set(['stalk', 'windup', 'lunge', 'recover', 'stunned', 'lure', 'grapple', 'dying', 'dead']);
 const GAIT = {
   WAVE: 0.13,      // retrograde metachronal wave: phase lag per segment (cycles), left/right in antiphase
   FOOT_Y: 0.02,    // claw tip clearance above the ground
@@ -280,6 +281,12 @@ export class Monster {
     this.nextAttack = 2.2 + Math.random();
     this.stunT = 0; this.down = 0; this.rearK = 0; this.orbit = Math.random() < 0.5 ? -1 : 1;
   }
+  // The teacher draws it away: it charges `target` (a live position) and seizes him on contact.
+  lure(target) {
+    if (!this.alive) return;
+    this.lureT = target;
+    this.state = 'lure'; this.stateT = 0; this.stunT = 0; this.prevDesired = null;
+  }
   // Returns the remaining health; at 0 the monster thrashes, then dies.
   hurt(dmg) {
     if (!this.alive) return this.hp;
@@ -299,7 +306,7 @@ export class Monster {
       const ang = Math.acos(clamp(_t.dot(dir) / d, -1, 1));
       if (ang > arc + Math.atan2(r, d)) return;
       const score = d + ang * 2;
-      if (score < bestScore) { bestScore = score; best = { seg, weak: seg > 0, point: p.clone(), dist: d }; }
+      if (score < bestScore) { bestScore = score; best = { seg, weak: seg > 0 || this.state === 'grapple', point: p.clone(), dist: d }; }
     };
     test(this.head.position, 0.55, 0);
     for (let i = 1; i < this.N; i++) test(this._rp[i], this.segW[i] * 0.9, i);
@@ -325,7 +332,7 @@ export class Monster {
   // Steering with obstacle avoidance; returns distance to player. The heading is driven through a
   // damped turn rate (proportional + bearing feed-forward) so it arcs smoothly instead of snapping,
   // with the same top turn speed as before (MONSTER.TURN) so the chase balance is unchanged.
-  update(dt, player, colliders) {
+  update(dt, player, colliders, vel = null) {
     if (this.state === 'hidden') return Infinity;
     this.time += dt;
     this.stateT += dt;
@@ -341,13 +348,18 @@ export class Monster {
       this.stunT = Math.max(0, this.stunT - dt);
       this.slowT = Math.max(0, this.slowT - dt);
       this.confuseT = Math.max(0, this.confuseT - dt);
-      this.speed = Math.min(MONSTER.MAX_SPEED, this.speed + MONSTER.RAMP * dt);
+      // Fair pursuit: closes in from far away, eases off a little once on your heels, always below a
+      // sprint (PLAYER.RUN). It aims slightly ahead of your motion, so cutting around pedestals works.
+      const cap = dist > MONSTER.FAR ? MONSTER.CATCHUP : dist < MONSTER.NEAR ? MONSTER.CLOSE_SPEED : MONSTER.MAX_SPEED;
+      this.speed = this.speed > cap ? Math.max(cap, this.speed - 3 * dt) : Math.min(cap, this.speed + MONSTER.RAMP * dt);
       if (this.stunT > 0) this.speed = Math.max(0, this.speed - 20 * dt);
       else if (this.slowT > 0) {
         const cap = MONSTER.MAX_SPEED * this.slowK; // webbed legs: brakes hard (not instantly) to the cap
         if (this.speed > cap) this.speed = Math.max(cap, this.speed - 16 * dt);
       }
-      this._steer(dt, Math.atan2(tpx, tpz), MONSTER.TURN * (dist < 4 ? 1.6 : 1) * (this.stunT > 0 ? 0.3 : 1), colliders);
+      let ax = tpx, az = tpz;
+      if (vel && dist > 2) { const lead = Math.min(MONSTER.LEAD, dist / Math.max(1, this.speed) * 0.5); ax += vel.x * lead; az += vel.z * lead; }
+      this._steer(dt, Math.atan2(ax, az), MONSTER.TURN * (dist < 4 ? 1.6 : 1) * (this.stunT > 0 ? 0.3 : 1), colliders);
     } else if (FIGHT_STATES.has(this.state)) {
       this._fight(dt, player, tpx, tpz, dist, colliders);
     } else if (this.state === 'pinned') {
@@ -465,6 +477,19 @@ export class Monster {
         target = 0;
         if (this.stunT <= 0) { this.state = 'recover'; this.stateT = FIGHT.RECOVER * 0.4; }
         break;
+      case 'lure': { // charging the teacher
+        const L = this.lureT, dx = L.x - head.x, dz = L.z - head.z, dd = Math.hypot(dx, dz);
+        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 2.2, colliders);
+        target = dd > 3 ? 7.5 : 3.5;
+        if (dd < 1.85) { this.state = 'grapple'; this.stateT = 0; this.speed = 0; this.events.push('grab'); }
+        break;
+      }
+      case 'grapple': { // holding him: rears over him, thrashing, its soft underside exposed
+        const L = this.lureT;
+        this._steer(dt, Math.atan2(L.x - head.x, L.z - head.z), 1.5, colliders, false);
+        target = 0;
+        break;
+      }
       case 'dying':
         this.turnRate = damp(this.turnRate, Math.sin(this.time * 7) * 1.5, 5, dt);
         this.heading += this.turnRate * dt;
@@ -486,11 +511,11 @@ export class Monster {
   _pose(dt, player, dist = 10) {
     const N = this.N, t = this.time, spd = this.speed, SP = MONSTER.SPACING;
     const sp = clamp(spd / MONSTER.MAX_SPEED, 0, 1);
-    const agit = this.state === 'pinned' || this.stunT > 0 || this.state === 'dying';
+    const agit = this.state === 'pinned' || this.stunT > 0 || this.state === 'dying' || this.state === 'grapple';
     const st = this.state;
     this.flail = damp(this.flail, agit ? 1 : 0, 5, dt);
-    this.closeK = damp(this.closeK, st === 'windup' || ((st === 'chase' || st === 'stalk' || st === 'recover') && !agit && dist < 4) ? 1 : 0, 4, dt);
-    this.rearK = damp(this.rearK, st === 'windup' ? 1 : st === 'lunge' ? 0.45 : 0, st === 'windup' ? 3.2 : 6, dt);
+    this.closeK = damp(this.closeK, st === 'windup' || st === 'grapple' || ((st === 'chase' || st === 'stalk' || st === 'recover') && !agit && dist < 4) ? 1 : 0, 4, dt);
+    this.rearK = damp(this.rearK, st === 'windup' ? 1 : st === 'grapple' ? 0.8 : st === 'lunge' ? 0.45 : 0, st === 'windup' || st === 'grapple' ? 3.2 : 6, dt);
     this.down = st === 'dying' ? Math.min(0.7, this.down + dt * 0.25) : st === 'dead' ? damp(this.down, 1, 3, dt) : 0;
     this.hurtT = Math.max(0, this.hurtT - dt);
     const stepLen = clamp(0.3 + spd * 0.13, 0.3, 1.0);

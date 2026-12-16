@@ -241,7 +241,40 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 #subtitle small { display: block; margin-top: 4px; font-size: 11px; color: rgba(255,255,255,0.45); }
 #subtitle.urgent span { color: #ffd9c9; }
 @keyframes subIn { from { opacity: 0; transform: translateX(-50%) translateY(8px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
-body.cine #room-card, body.cine #quick-bar, body.cine #bottom-hud, body.cine #crosshair, body.cine #interact-hint, body.cine #boss, body.cine #abilities { opacity: 0; transition: opacity 0.8s; }
+body.cine #room-card, body.cine #quick-bar, body.cine #bottom-hud, body.cine #crosshair, body.cine #interact-hint, body.cine #boss, body.cine #abilities, body.cine #cctv { opacity: 0; transition: opacity 0.8s; }
+
+/* ---------- CCTV feed: picture-in-picture (the game canvas shows through #cctv-view) ---------- */
+#cctv { position: absolute; top: 74px; left: 18px; width: 300px; border-radius: 12px; overflow: hidden; z-index: 7;
+  background: rgba(5,8,8,0.55); border: 1px solid rgba(150,255,200,0.2); box-shadow: 0 16px 40px rgba(0,0,0,0.6);
+  opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s; pointer-events: none; }
+#cctv.on { opacity: 1; visibility: visible; transition: opacity 0.25s; }
+.cc-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 10px; direction: ltr;
+  font: 700 11px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; color: #bfffd9; background: rgba(0,0,0,0.62); }
+.cc-rec { color: #ff5a4e; display: flex; align-items: center; gap: 5px; }
+.cc-rec i { width: 8px; height: 8px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 8px #ff3b30; animation: recBlink 1s steps(2) infinite; }
+@keyframes recBlink { 50% { opacity: 0.15; } }
+.cc-sig { display: flex; align-items: flex-end; gap: 2px; height: 10px; }
+.cc-sig i { width: 3px; height: 4px; background: #7dffb4; }
+.cc-sig i:nth-child(2) { height: 7px; } .cc-sig i:nth-child(3) { height: 10px; }
+#cctv-view { position: relative; height: 170px; }
+#cctv-view .cc-filter { position: absolute; inset: 0; -webkit-backdrop-filter: saturate(0.5) contrast(1.15) brightness(1.08) sepia(0.12); backdrop-filter: saturate(0.5) contrast(1.15) brightness(1.08) sepia(0.12); }
+#cctv-view::before { content: ''; position: absolute; inset: 0; z-index: 2; background: repeating-linear-gradient(0deg, rgba(0,0,0,0.24) 0 1px, transparent 1px 3px); }
+#cctv-view::after { content: ''; position: absolute; inset: 0; z-index: 2; background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.65) 100%); }
+.cc-static { position: absolute; inset: 0; z-index: 3; background-color: #121414; background-size: 160px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.85'/%3E%3C/svg%3E");
+  animation: ccNoise 0.18s steps(3) infinite; transition: opacity 0.35s; }
+#cctv.live .cc-static { opacity: 0.08; background-color: transparent; }
+@keyframes ccNoise { 0% { background-position: 0 0; } 33% { background-position: -40px 25px; } 66% { background-position: 30px -35px; } 100% { background-position: -10px 10px; } }
+.cc-foot { position: absolute; left: 8px; right: 8px; bottom: 6px; z-index: 4; display: flex; justify-content: space-between; align-items: flex-end;
+  direction: ltr; font: 700 11px/1 ui-monospace, Menlo, Consolas, monospace; color: rgba(220,255,235,0.85); text-shadow: 0 1px 2px #000; }
+.cc-wave { display: flex; gap: 2px; align-items: flex-end; height: 14px; }
+.cc-wave i { width: 3px; height: 3px; background: #7dffb4; border-radius: 1px; }
+#cctv.talk .cc-wave i { animation: ccWave 0.42s ease-in-out infinite alternate; }
+#cctv.talk .cc-wave i:nth-child(2) { animation-delay: -0.15s; } #cctv.talk .cc-wave i:nth-child(3) { animation-delay: -0.3s; }
+#cctv.talk .cc-wave i:nth-child(4) { animation-delay: -0.08s; } #cctv.talk .cc-wave i:nth-child(5) { animation-delay: -0.22s; }
+@keyframes ccWave { from { height: 3px; } to { height: 14px; } }
+.cc-name { padding: 6px 10px; font-size: 12px; font-weight: 700; color: #ffd9a0; background: rgba(0,0,0,0.6); }
+@media (max-width: 720px) { #cctv { width: 210px; top: 66px; } #cctv-view { height: 118px; } }
 
 /* ---------- Final fight HUD ---------- */
 #boss { position: absolute; top: 22px; left: 50%; transform: translateX(-50%); width: min(520px, 60vw); text-align: center; animation: subIn 0.6s; }

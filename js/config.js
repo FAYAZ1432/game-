@@ -46,15 +46,22 @@ export const MONSTER = {
   OPENING_DELAY: 2.5, // opening chase: start -> monster appears
   START_SPEED: 3.0,
   MAX_SPEED: 5.4,     // always below PLAYER.RUN so sprinting escapes
+  CATCHUP: 6.0,       // far behind (> FAR m): closes the gap to keep the pressure on, still below RUN
+  CLOSE_SPEED: 4.8,   // on your heels (< NEAR m): eases off a little so a sprint always opens a gap
+  FAR: 14, NEAR: 3.2,
+  LEAD: 0.35,         // aims this far (s) ahead of your motion: juking around pedestals pays off
   RAMP: 0.8,          // m/s^2
   TURN: 2.4,          // rad/s, low enough to juke around pedestals
-  CATCH: 1.3,         // head-to-player distance that kills (m)
+  CATCH: 1.3,         // head-to-player distance of a bite (m)
+  GRACE_KNOCK: 8,     // first bite of a chase only knocks you forward (the second one kills)
+  GRACE_STUN: 1.3,    // ...while it recoils for this long
   SEGMENTS: 14,
   SPACING: 0.46,
 };
 
 export const DOOR = {
   OPEN_TIME: 4.4,     // vault door slide duration (s) - jams open slowly while the monster comes
+  PASS_AT: 0.5,       // fraction of the slide after which the gap (~2.3 m) lets you through
   SEAL_TIME: 0.35,    // shutter slam duration (s)
 };
 
@@ -114,6 +121,8 @@ export const FIGHT = {
   REGEN_DELAY: 5,
   LUNGE_SPEED: 12, LUNGE_TIME: 0.55, WINDUP: 1.05, RECOVER: 1.25,
   PARRY_WINDOW: 0.34, PARRY_STUN: 1.8,
+  SAC_AT: 0.4,      // monster health fraction at which the teacher comes in to sacrifice himself
+  SAC_MUL: 3.2,     // knife damage multiplier on the exposed underside while it holds the teacher
 };
 
 // Scientific abilities: earned silently by dissection, hidden until the final fight, where they all

@@ -11,20 +11,27 @@ import { QUALITY, PLAYER, ATMOS } from './config.js';
 import { buildNightEnv, buildGalleryEnv } from './atmos.js';
 import * as M from './materials.js';
 
-// Subtle animated film grain + lens vignette, applied after tone mapping (display space).
+// Camera finish, applied after tone mapping (display space): lens chromatic aberration toward the
+// edges, a filmic grade (cool shadows, warm highlights, gentle S-curve), animated grain and vignette.
 const GrainShader = {
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uAmount: { value: 0.03 }, uVignette: { value: 0.28 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uAmount: { value: 0.03 }, uVignette: { value: 0.28 }, uCA: { value: 0.006 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uAmount, uVignette; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float uTime, uAmount, uVignette, uCA; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
     void main(){
-      vec4 c = texture2D(tDiffuse, vUv);
-      float n = h(vUv * vec2(1931.0, 1171.0) + fract(uTime * 7.31)) - 0.5;
-      float lum = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-      c.rgb += n * uAmount * (1.0 - lum * 0.7);
       vec2 q = vUv - 0.5;
-      c.rgb *= 1.0 - dot(q, q) * uVignette * 2.0;
-      gl_FragColor = c;
+      float r2 = dot(q, q);
+      vec2 off = q * r2 * uCA * 4.0;
+      vec4 base = texture2D(tDiffuse, vUv);
+      vec3 c = vec3(texture2D(tDiffuse, vUv + off).r, base.g, texture2D(tDiffuse, vUv - off).b);
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c += vec3(-0.012, 0.003, 0.016) * (1.0 - smoothstep(0.0, 0.42, l)) + vec3(0.018, 0.006, -0.016) * smoothstep(0.5, 1.0, l);
+      c = mix(c, c * c * (3.0 - 2.0 * c), 0.16);
+      c = mix(vec3(l), c, 1.06);
+      float n = h(vUv * vec2(1931.0, 1171.0) + fract(uTime * 7.31)) - 0.5;
+      c += n * uAmount * (1.0 - l * 0.7);
+      c *= 1.0 - r2 * uVignette * 2.0;
+      gl_FragColor = vec4(c, base.a);
     }`,
 };
 
@@ -66,6 +73,7 @@ export class Engine {
 
     this.composer = null;
     this.overlay = null;      // first-person hands: { scene, camera, pass }
+    this.pip = null;          // CCTV picture-in-picture: { scene, camera, rect: {x, y, w, h} (CSS px), active }
     this.quality = null;
     this.dpr = 1;
     this._low = 0; this._high = 0;
@@ -173,20 +181,37 @@ export class Engine {
     }
   }
 
+  setPip(pip) { this.pip = pip; }
+
   render() {
     const ov = this.overlay, show = ov && ov.scene.visible;
     if (this.quality?.bloom && this.composer) {
       if (ov?.pass) ov.pass.enabled = !!show;
       this.composer.render();
-      return;
+    } else {
+      this.renderer.render(this.scene, this.camera);
+      if (show) {
+        const r = this.renderer;
+        r.autoClear = false;
+        r.clearDepth();
+        r.render(ov.scene, ov.camera);
+        r.autoClear = true;
+      }
     }
-    this.renderer.render(this.scene, this.camera);
-    if (show) {
-      const r = this.renderer;
-      r.autoClear = false;
-      r.clearDepth();
-      r.render(ov.scene, ov.camera);
-      r.autoClear = true;
-    }
+    if (this.pip?.active && this.pip.rect) this._renderPip();
+  }
+
+  // The CCTV feed: drawn straight onto the canvas inside a scissor box under its DOM frame
+  // (same context and shader cache as the game; the clear is confined to the box).
+  _renderPip() {
+    const r = this.renderer, { scene, camera, rect } = this.pip, H = window.innerHeight;
+    const y = H - rect.y - rect.h;
+    r.setRenderTarget(null);
+    r.setScissorTest(true);
+    r.setScissor(rect.x, y, rect.w, rect.h);
+    r.setViewport(rect.x, y, rect.w, rect.h);
+    r.render(scene, camera);
+    r.setScissorTest(false);
+    r.setViewport(0, 0, window.innerWidth, H);
   }
 }

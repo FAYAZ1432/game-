@@ -13,6 +13,8 @@ const STEP = {
   carpet:  { body: 240, click: 700,  q: 0.6, gain: 0.05, dur: 0.09, grit: 0, ring: 0 },
 };
 
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
 export class Audio {
   constructor() {
     this.ctx = null;
@@ -599,7 +601,8 @@ export class Audio {
   // ----- The teacher -----
   // Speech under the subtitles: an old man's voice (jittered glottal buzz + breath through moving formants,
   // syllables at a natural rate). It carries tone and rhythm, not words.
-  voice(dur = 2, urgent = false) {
+  // radio: through the CCTV speaker (band-limited, slightly overdriven, crackling), panned to the camera.
+  voice(dur = 2, urgent = false, radio = false, pan = 0) {
     if (!this.ctx) return;
     const ctx = this.ctx, t0 = this.t;
     const f0 = urgent ? 150 : 112;
@@ -612,9 +615,18 @@ export class Audio {
     const F2 = ctx.createBiquadFilter(); F2.type = 'bandpass'; F2.Q.value = 9;
     const g1 = ctx.createGain(); g1.gain.value = 1; const g2 = ctx.createGain(); g2.gain.value = 0.55;
     const env = ctx.createGain(); env.gain.value = 0.0001;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3000;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = radio ? 3400 : 3000;
     src.connect(F1).connect(g1).connect(env); src.connect(F2).connect(g2).connect(env);
-    env.connect(lp).connect(this.sfx);
+    if (radio) {
+      if (!this._clip) { const n = 256, c = new Float32Array(n); for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; c[i] = Math.tanh(x * 2.4) / Math.tanh(2.4); } this._clip = c; }
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 480;
+      const sh = ctx.createWaveShaper(); sh.curve = this._clip;
+      const pk = ctx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 1900; pk.Q.value = 1.1; pk.gain.value = 7;
+      const pn = ctx.createStereoPanner(); pn.pan.value = clamp(pan, -1, 1) * 0.7;
+      const vg = ctx.createGain(); vg.gain.value = 0.85;
+      env.connect(hp).connect(sh).connect(pk).connect(lp).connect(vg).connect(pn).connect(this.sfx);
+      for (let k = 0, n = 3 + Math.floor(dur * 2); k < n; k++) this._noise(0.006 + Math.random() * 0.01, { type: 'highpass', freq: 2400, gain: 0.05 + Math.random() * 0.05, decay: 0.01, when: Math.random() * dur, pan: pan * 0.6 });
+    } else env.connect(lp).connect(this.sfx);
     const V = [[730, 1090], [270, 2290], [570, 840], [440, 1020], [300, 870], [660, 1700], [490, 1350]];
     let t = t0; const end = t0 + dur;
     while (t < end) {
@@ -627,6 +639,45 @@ export class Audio {
     }
     env.gain.setTargetAtTime(0.0001, end, 0.05);
     o.start(t0); jit.start(t0); n.start(t0, Math.random()); [o, jit, n].forEach((x) => x.stop(end + 0.4));
+  }
+  // CCTV speaker keyed on: relay click, squelch and a breath of static (off: the tail of the squelch).
+  cctvOn(pan = 0) {
+    this._tone(2600, 0.012, { gain: 0.08, type: 'square', pan });
+    this._noise(0.22, { type: 'bandpass', freq: 2300, q: 0.7, gain: 0.16, attack: 0.004, decay: 0.22, pan });
+    this._tone(1150, 0.07, { gain: 0.04, type: 'sine', when: 0.03, pan });
+  }
+  cctvOff(pan = 0) {
+    this._noise(0.12, { type: 'bandpass', freq: 1900, q: 0.9, gain: 0.12, decay: 0.12, pan });
+    this._tone(1700, 0.015, { gain: 0.05, type: 'square', when: 0.1, pan });
+  }
+  servo(pan = 0) { // pan/tilt motor of a security camera
+    this._tone(310, 0.32, { gain: 0.035, type: 'sawtooth', slideTo: 420, pan });
+    this._noise(0.3, { type: 'bandpass', freq: 1400, q: 3, gain: 0.03, decay: 0.3, pan });
+  }
+  caseOpen() { // emergency case: two latches snap, a pneumatic strut hisses, the lid lands open
+    [0, 0.09].forEach((w) => { this._noise(0.02, { type: 'bandpass', freq: 3600, q: 3, gain: 0.22, decay: 0.02, when: w }); this._tone(900, 0.03, { gain: 0.06, type: 'square', when: w }); });
+    this._noise(0.5, { type: 'highpass', freq: 3000, gain: 0.12, attack: 0.03, decay: 0.5, when: 0.15 });
+    this._tone(140, 0.18, { gain: 0.22, slideTo: 90, when: 0.62 });
+    this._noise(0.08, { type: 'lowpass', freq: 900, gain: 0.25, decay: 0.08, when: 0.62 });
+  }
+  drawerOpen(pan = 0) { // a hidden lock clicks, then a wooden drawer slides out on its runners
+    this._noise(0.015, { type: 'bandpass', freq: 4200, q: 4, gain: 0.25, decay: 0.015, pan });
+    this._tone(1250, 0.05, { gain: 0.06, type: 'triangle', when: 0.01, pan });
+    this._noise(1.1, { type: 'bandpass', freq: 520, q: 1.4, gain: 0.2, attack: 0.08, decay: 1.1, when: 0.2, pan, sweepTo: 380 });
+    this._tone(95, 0.12, { gain: 0.18, when: 1.25, pan });
+  }
+  cry() { // the old man's cry as the jaws close on him: a strained, breaking "ah"
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = this.t, d = 1.1;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(240, t0); o.frequency.linearRampToValueAtTime(390, t0 + 0.25); o.frequency.linearRampToValueAtTime(300, t0 + d);
+    const vib = ctx.createOscillator(); vib.frequency.value = 7; const vg = ctx.createGain(); vg.gain.value = 12; vib.connect(vg).connect(o.frequency);
+    const f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.frequency.value = 820; f1.Q.value = 5;
+    const f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.frequency.value = 1250; f2.Q.value = 7;
+    const env = ctx.createGain(); env.gain.setValueAtTime(0.0001, t0); env.gain.exponentialRampToValueAtTime(0.5, t0 + 0.06); env.gain.setTargetAtTime(0.0001, t0 + d * 0.75, 0.12);
+    o.connect(f1).connect(env); o.connect(f2).connect(env); env.connect(this.sfx);
+    o.start(t0); vib.start(t0); o.stop(t0 + d + 0.4); vib.stop(t0 + d + 0.4);
+    this._noise(d, { type: 'bandpass', freq: 1500, q: 0.8, gain: 0.12, attack: 0.05, decay: d });
   }
   bodyFall() { // body hits the floor, the cane clatters and bounces
     this._tone(58, 0.4, { gain: 0.6, slideTo: 32 });

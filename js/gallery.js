@@ -7,7 +7,8 @@
 //   d 0..6.4    stair hall: 1.2 m landing at the upper-floor level (UP), carpeted flight down
 //               (section 0: flat vestibule with the street entrance instead)
 //   d 6.4..19   tall corridor (nave) with four ground-floor side rooms: 3 exhibit rooms
-//               (specimen + explanation board + engraved plate) and a PC room; key pedestal at the end
+//               (specimen + explanation board + engraved plate) and a PC room; the key is hidden in a
+//               specimen cabinet in one of the side rooms; CCTV cameras watch every space
 //   d 19..25    upper floor (mezzanine) reached only with the grappling hook (anchor ring over the
 //               balustrade): bronze door at z1, quiz board, a second PC
 import * as THREE from 'three';
@@ -18,6 +19,7 @@ import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
+import { CameraRig } from './cctv.js';
 import { toAr, easeOutCubic, easeInCubic, easeOutBounce, clamp } from './util.js';
 
 const { W, D, H, WALL, DOOR_W, DOOR_H, UP, ST, CW, HS, MZ } = ROOM;
@@ -31,7 +33,10 @@ const ROWS = [[ST + WALL, 12.7], [13.0, MZ]];   // side-room rows along d
 const ROWC = ROWS.map(([a, b]) => (a + b) / 2);
 const DW2 = 1.9, DH2 = 2.9;                     // side-room doorways
 const MZF = MZ + 0.5;                           // walkable mezzanine starts here (front wall + balustrade)
-const KEY_D = 17.4;                             // key pedestal
+const KEY_D = 17.4;                             // corridor end (spot target before the key is found)
+// Side rooms that can hide the key cabinet: [side, row] and how the teacher names them.
+const KEY_ROOMS = [[-1, 0], [1, 0], [-1, 1], [1, 1]];
+const KEY_NAMES = ['الغرفة اليسرى الأولى', 'الغرفة اليمنى الأولى', 'الغرفة اليسرى الثانية', 'غرفة الحاسوب'];
 const ANCHOR = { y: H - 1.45, d: MZ + 0.15 };   // hook ring over the balustrade
 const LANDING_D = MZ + 1.6;                     // where the hook sets the player down
 const SLOTS = [[-SXC, ROWC[0]], [SXC, ROWC[0]], [-SXC, ROWC[1]]]; // exhibit rooms L1, R1, L2 (R2 = PC room)
@@ -344,7 +349,7 @@ const DoorMixin = {
       this.doorT = Math.min(1, this.doorT + dt / (this.doorFast ? 0.55 : DOOR.OPEN_TIME));
       const k = easeOutCubic(this.doorT);
       this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * k * (DOOR_W / 2 + 0.05); });
-      if (this.doorT > 0.8) { const i = this.colliders.indexOf(this.doorCollider); if (i >= 0) this.colliders.splice(i, 1); }
+      if (this.doorT > DOOR.PASS_AT) { const i = this.colliders.indexOf(this.doorCollider); if (i >= 0) this.colliders.splice(i, 1); }
       if (this.doorT >= 1) { this.doorState = 'open'; this.lockMat.emissive.setHex(0x20ff60); }
     } else if (this.doorState === 'slam') {
       this.slamT = Math.min(1, this.slamT + dt / DOOR.SEAL_TIME);
@@ -389,6 +394,34 @@ const DoorMixin = {
     }
   },
 };
+
+// "Staff only" door in a left wall (x < 0): the teacher's way through the building.
+function buildServiceDoor(owner, x, z) {
+  const frame = M.paint(0x2a1a10, 0.5, 0.1), a = owner.arch;
+  addMesh(a, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z - 0.56, NC);
+  addMesh(a, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z + 0.56, NC);
+  addMesh(a, boxG(0.12, 0.1, 1.22, 1), frame, x + 0.05, 2.36, z, NC);
+  const voidG = new THREE.PlaneGeometry(1.0, 2.28).rotateY(Math.PI / 2);
+  addMesh(a, voidG, M.basicGlow(0x020202), x + 0.006, 1.14, z, NC);
+  const pivot = new THREE.Group();
+  pivot.position.set(x + 0.04, 0, z + 0.52);
+  const leaf = new THREE.Mesh(UNIT.box, M.wood());
+  leaf.scale.set(0.05, 2.28, 1.02); leaf.position.set(0, 1.14, -0.51);
+  const knob = new THREE.Mesh(UNIT.sphere, M.brass()); knob.scale.setScalar(0.035); knob.position.set(0.05, 1.0, -0.92);
+  pivot.add(leaf, knob);
+  const tex = textTexture([{ text: 'للموظفين فقط', size: 70, weight: 900, color: '#f2ead6' }], { w: 512, h: 128, border: null, bg: 'rgba(60,10,10,0.95)' });
+  const sm = owner.own(new THREE.MeshBasicMaterial({ map: tex })); sm.userData.ownTexture = tex;
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.15), sm);
+  sign.position.set(0.03, 1.7, -0.51); sign.rotation.y = Math.PI / 2;
+  pivot.add(sign);
+  owner.group.add(pivot);
+  return { pivot, t: 0, want: 0, pos: V(x + 0.6, 0, z), out: V(x - 1.2, 0, z) };
+}
+function updateServiceDoor(sd, dt) {
+  if (!sd || sd.t === sd.want) return;
+  sd.t = sd.want > sd.t ? Math.min(1, sd.t + dt * 1.6) : Math.max(0, sd.t - dt * 2.2);
+  sd.pivot.rotation.y = -easeOutCubic(sd.t) * 1.7;
+}
 
 // Procedural office PC (walnut desk, monitor with a live canvas screen, keyboard, tower with LED strip,
 // desk lamp, office chair). Static parts go into the owner's baked architecture; returns the screen.
@@ -568,7 +601,8 @@ class Room {
     buildPC(this, -4.6, UP, z1 + 0.62, 0, 'up');
     this._buildKey();
     this._buildAnchor();
-    if (this.first) this._buildServiceDoor();
+    this._buildCameras(a);
+    if (this.first) { this.serviceDoor = buildServiceDoor(this, -W / 2, this.Z(3.6)); this._buildToolCase(); }
     grp.add(bakeStatic(a));
     this.arch = null;
   }
@@ -831,57 +865,131 @@ class Room {
   }
   updatePCs(n, total) { this.pcs.forEach((pc) => drawPC(pc, n, total)); }
 
-  // Key pedestal in front of the upper floor: the key rises into its glass bell once every exhibit
-  // explanation has been viewed; the bell lifts and the key can be taken (left click).
+  // The key is hidden in a specimen cabinet in one of the four side rooms (a different one in every
+  // section). Nothing gives it away until every explanation has been read: then the middle drawer
+  // unlocks with a click and slides out, lit from inside, the brass key lying on a velvet tray.
   _buildKey() {
-    const G = geo(), z = this.Z(KEY_D), grp = this.group;
-    addMesh(this.arch, G.keyPed, M.marble(), 0, 0, z);
-    addMesh(this.arch, G.cushion, M.paint(0x4a0c12, 0.95, 0), 0, 1.035, z);
-    const jar = new THREE.Group();
-    jar.position.set(0, 1.07, z);
-    const glass = M.glass(0xdff4ff, 0.14);
-    const top = new THREE.Mesh(G.jar, glass); top.position.y = 0.4; top.userData.sharedGeo = true;
-    const wallJ = new THREE.Mesh(G.jarWall, glass); wallJ.position.y = 0.2; wallJ.userData.sharedGeo = true;
-    const knob = new THREE.Mesh(UNIT.sphere, M.brass()); knob.position.y = 0.76; knob.scale.setScalar(0.045);
-    jar.add(top, wallJ, knob);
-    grp.add(jar);
-    this.jar = jar;
-    // The key itself: ornate brass bow (ring + quatrefoil), shaft, collar and bit.
-    const k = new THREE.Group();
-    const brass = M.brass();
-    const kg = new THREE.Group();
+    const slot = (this.index * 3 + 1) % 4, [s, row] = KEY_ROOMS[slot], [r0, r1] = ROWS[row];
+    const a = this.arch, grp = this.group, x = s * (W / 2 - 0.72), z = this.Z(r1 - 0.3);
+    this.keyRoomName = KEY_NAMES[slot];
+    this.keyRoomPos = V(s * SXC, 0, this.Z((r0 + r1) / 2));
+    this.keyPos = V(x, 0.95, z + 0.42);
+    const wood = M.wood(), dark = M.paint(0x1b130d, 0.6, 0.05), brass = M.brass(), felt = M.paint(0x1d3326, 0.95, 0);
+    // Carcass: plinth, body, cornice, the two fixed drawer fronts with brass pulls and label holders.
+    addMesh(a, boxG(1.04, 0.08, 0.54, 1), dark, x, 0.04, z);
+    addMesh(a, boxG(1.0, 0.9, 0.5, 1), wood, x, 0.53, z);
+    addMesh(a, boxG(1.06, 0.05, 0.56, 1), dark, x, 1.005, z);
+    for (const y of [0.25, 0.81]) {
+      addMesh(a, boxG(0.9, 0.24, 0.025, 1), wood, x, y, z + 0.262);
+      addMesh(a, boxG(0.16, 0.022, 0.03, 1), brass, x, y, z + 0.285, NC);
+      addMesh(a, boxG(0.12, 0.05, 0.006, 1), brass, x, y + 0.075, z + 0.278, NC);
+    }
+    // Glass display top: pinned beetles on green felt under a brass-framed glass lid.
+    addMesh(a, boxG(0.94, 0.02, 0.44, 1), felt, x, 1.04, z, NC);
+    const beetle = M.paint(0x2a1408, 0.28, 0.15);
+    for (let i = 0; i < 6; i++) addMesh(a, UNIT.sphere, beetle, x - 0.3 + (i % 3) * 0.3, 1.058, z - 0.09 + Math.floor(i / 3) * 0.18, NC).scale.set(0.034, 0.013, 0.05);
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) addMesh(a, boxG(0.02, 0.34, 0.02, 1), brass, x + sx * 0.47, 1.2, z + sz * 0.22, NC);
+    addMesh(a, boxG(0.96, 0.02, 0.46, 1), brass, x, 1.38, z, NC);
+    addMesh(grp, boxG(0.92, 0.32, 0.42, 1), M.glass(0xdff4ff, 0.1), x, 1.2, z, NC);
+    this.colliders.push(box(x - 0.53, x + 0.53, z - 0.28, z + 0.28));
+    // The moving middle drawer: front, pull, box, velvet tray, inner glow and the key.
+    const drawer = new THREE.Group();
+    drawer.position.set(x, 0.53, z);
+    const dz = 0.262;
+    drawer.add(part(UNIT.box, wood, 0, 0, dz, 0.9, 0.24, 0.025));
+    drawer.add(part(UNIT.box, brass, 0, 0, dz + 0.023, 0.16, 0.022, 0.03));
+    drawer.add(part(UNIT.box, brass, 0, 0.075, dz + 0.016, 0.12, 0.05, 0.006));
+    drawer.add(part(UNIT.box, dark, 0, -0.1, 0.03, 0.86, 0.02, 0.44));
+    for (const sx of [-1, 1]) drawer.add(part(UNIT.box, dark, sx * 0.43, -0.04, 0.03, 0.02, 0.13, 0.44));
+    drawer.add(part(UNIT.box, M.paint(0x4a0c12, 0.95, 0), 0, -0.085, 0.05, 0.7, 0.012, 0.3));
+    this.drawerGlow = this.own(new THREE.MeshBasicMaterial({ color: 0xffb860, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const dg = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.36).rotateX(-Math.PI / 2), this.drawerGlow);
+    dg.position.set(0, -0.07, 0.05);
+    drawer.add(dg);
+    const k = new THREE.Group(), kg = new THREE.Group();
     kg.add(part(new THREE.TorusGeometry(0.07, 0.016, 10, 28), brass, 0, 0.2, 0, 1, 1, 1));
-    for (let q = 0; q < 4; q++) { const a = q * Math.PI / 2; kg.add(part(new THREE.TorusGeometry(0.03, 0.009, 8, 18), brass, Math.cos(a) * 0.07, 0.2 + Math.sin(a) * 0.07, 0, 1, 1, 1)); }
+    for (let q = 0; q < 4; q++) { const ang = q * Math.PI / 2; kg.add(part(new THREE.TorusGeometry(0.03, 0.009, 8, 18), brass, Math.cos(ang) * 0.07, 0.2 + Math.sin(ang) * 0.07, 0, 1, 1, 1)); }
     kg.add(part(UNIT.cyl, brass, 0, 0.0, 0, 0.014, 0.3, 0.014));
     kg.add(part(UNIT.cyl, brass, 0, 0.12, 0, 0.024, 0.03, 0.024));
     kg.add(part(UNIT.box, brass, 0.035, -0.11, 0, 0.06, 0.05, 0.012));
     kg.add(part(UNIT.box, brass, 0.03, -0.05, 0, 0.05, 0.025, 0.012));
     k.add(bake(kg));
-    const glowMat = this.own(new THREE.MeshBasicMaterial({ color: 0xffc870, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
-    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), glowMat);
-    halo.position.y = 0.08;
+    this.keyGlow = this.own(new THREE.MeshBasicMaterial({ color: 0xffc870, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 12), this.keyGlow);
+    halo.position.y = 0.06;
     k.add(halo);
-    k.position.set(0, 0.7, z);
+    k.scale.setScalar(0.9);
+    k.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    k.position.set(0, -0.06, 0.06);
     k.visible = false;
-    grp.add(k);
-    this.key = k; this.keyGlow = glowMat;
-    this.colliders.push(box(-0.42, 0.42, z - 0.42, z + 0.42));
-    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.0, 0.9), hitMat);
-    hit.position.set(0, 1.35, z);
+    drawer.add(k);
+    grp.add(drawer);
+    this.drawer = drawer; this.drawerZ = z; this.key = k;
+    // Its hit box only joins the interactive set once the drawer opens (no hint gives it away before).
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.4, 0.6), hitMat);
+    hit.position.set(x, 0.62, z + 0.5);
     hit.userData.interact = { type: 'key', room: this };
-    hit.visible = true;
     grp.add(hit);
     this.keyHit = hit;
-    this.hits.push(hit);
   }
-  revealKey() { if (this.keyState !== 'hidden') return; this.keyState = 'rising'; this.keyT = 0; this.key.visible = true; }
+  revealKey() {
+    if (this.keyState !== 'hidden') return;
+    this.keyState = 'rising'; this.keyT = 0; this.key.visible = true;
+    if (!this.hits.includes(this.keyHit)) this.hits.push(this.keyHit);
+  }
   takeKey() {
     if (this.keyState !== 'shown') return false;
-    this.keyState = 'taken'; this.key.visible = false;
+    this.keyState = 'taken'; this.key.visible = false; this.keyGlow.opacity = 0;
     this.anchorMat.emissive.setHex(0x20ff60); this.anchorMat.emissiveIntensity = 3;
     this.ringGlow.color.setHex(0x6bff9a);
     return true;
   }
+
+  // CCTV: stair hall, corridor, the four side rooms and the upper floor (Professor Youssef watches).
+  _buildCameras(a) {
+    const Z = (d) => this.Z(d), y0 = this.first ? 3.7 : H - 1.7;
+    const mounts = [
+      { x: W / 2 - 0.6, y: y0, z: this.z0 - HALF - 0.36, yaw: Math.atan2(-0.45, -1), nx: 0, nz: -1, zone: { x0: -W / 2, x1: W / 2, z0: Z(ST), z1: this.z0 + 1 } },
+      { x: CX - 0.55, y: UP - 0.8, z: Z(MZ) + 0.36, yaw: Math.atan2(-0.3, 1), nx: 0, nz: 1, zone: { x0: -CX, x1: CX, z0: Z(MZ), z1: Z(ST) } },
+    ];
+    for (const [s, row] of KEY_ROOMS) {
+      const [r0, r1] = ROWS[row];
+      mounts.push({ x: s * (W / 2 - 0.36), y: HS - 0.5, z: Z(r1) + 0.55, yaw: Math.atan2(-s * 0.9, 1), nx: -s, nz: 0, zone: { x0: s < 0 ? -W / 2 : SX0, x1: s < 0 ? -SX0 : W / 2, z0: Z(r1), z1: Z(r0) } });
+    }
+    mounts.push({ x: -(W / 2 - 0.6), y: H - 1.7, z: this.z1 + HALF + 0.36, yaw: Math.atan2(0.45, 1), nx: 0, nz: 1, zone: { x0: -W / 2, x1: W / 2, z0: this.z1, z1: Z(MZ), y0: UP - 1 } });
+    this.cams = new CameraRig(this.group, a, mounts);
+  }
+
+  // Section 0: the emergency case on a stand in the vestibule. It pops open as you come in and the
+  // dissection knife and the hook launcher come out of the foam into your hands.
+  _buildToolCase() {
+    const x = 1.9, z = this.Z(2.6), a = this.arch, grp = this.group;
+    const alu = M.metal(0x9aa2a8, 0.34), black = M.paint(0x111214, 0.7, 0.1), foam = M.paint(0x232527, 0.98, 0), red = M.paint(0x8a1414, 0.5, 0.1);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) addMesh(a, boxG(0.03, 0.78, 0.03, 1), black, x + sx * 0.36, 0.39, z + sz * 0.2, NC);
+    addMesh(a, boxG(0.8, 0.03, 0.5, 1), black, x, 0.78, z, NC);
+    addMesh(a, boxG(0.86, 0.14, 0.52, 1), alu, x, 0.865, z);
+    addMesh(a, boxG(0.87, 0.03, 0.53, 1), red, x, 0.86, z, NC);
+    addMesh(a, boxG(0.8, 0.012, 0.46, 1), foam, x, 0.94, z, NC);
+    const lid = new THREE.Group();
+    lid.position.set(x, 0.935, z - 0.26);
+    lid.add(part(UNIT.box, alu, 0, 0.04, 0.26, 0.86, 0.08, 0.52));
+    lid.add(part(UNIT.box, red, 0, 0.04, 0.26, 0.87, 0.02, 0.53));
+    lid.add(part(UNIT.box, foam, 0, -0.002, 0.26, 0.8, 0.012, 0.46));
+    grp.add(lid);
+    const props = new THREE.Group();
+    props.position.set(x, 0.955, z);
+    const steel = M.metal(0xcfd4d8, 0.2), wood = M.wood(), gun = M.metal(0x2c3136, 0.4);
+    props.add(part(UNIT.box, steel, -0.22, 0, 0.12, 0.2, 0.006, 0.032));
+    props.add(part(UNIT.box, wood, -0.22, 0, -0.03, 0.03, 0.02, 0.13));
+    const barrel = part(UNIT.cyl, gun, 0.12, 0.01, 0, 0.045, 0.34, 0.045); barrel.rotation.x = Math.PI / 2;
+    const claw = part(UNIT.cone, steel, 0.12, 0.01, -0.2, 0.05, 0.08, 0.05); claw.rotation.x = -Math.PI / 2;
+    props.add(barrel, claw, part(UNIT.box, gun, 0.12, 0, 0.13, 0.05, 0.03, 0.1));
+    grp.add(props);
+    this.toolCase = { lid, props, t: 0, open: false };
+    this.colliders.push(box(x - 0.45, x + 0.45, z - 0.28, z + 0.28));
+  }
+  openCase() { if (this.toolCase) this.toolCase.open = true; }
+  emptyCase() { if (this.toolCase) this.toolCase.props.visible = false; }
 
   // Hook anchor: a steel cross-beam over the balustrade with a hanging ring in an electromagnetic clamp
   // (red lamp = locked until the key is taken).
@@ -910,29 +1018,6 @@ class Room {
     this.anchors.push(hit);
   }
 
-  // Section 0: the teacher's service door in the vestibule wall (opens once, for his exit).
-  _buildServiceDoor() {
-    const z = this.Z(3.6), x = -W / 2;
-    const frame = M.paint(0x2a1a10, 0.5, 0.1);
-    addMesh(this.arch, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z - 0.56, NC);
-    addMesh(this.arch, boxG(0.12, 2.36, 0.1, 1), frame, x + 0.05, 1.18, z + 0.56, NC);
-    addMesh(this.arch, boxG(0.12, 0.1, 1.22, 1), frame, x + 0.05, 2.36, z, NC);
-    const voidG = new THREE.PlaneGeometry(1.0, 2.28).rotateY(Math.PI / 2);
-    addMesh(this.arch, voidG, M.basicGlow(0x020202), x + 0.006, 1.14, z, NC);
-    const pivot = new THREE.Group();
-    pivot.position.set(x + 0.04, 0, z + 0.52);
-    const leaf = new THREE.Mesh(UNIT.box, M.wood());
-    leaf.scale.set(0.05, 2.28, 1.02); leaf.position.set(0, 1.14, -0.51);
-    const knob = new THREE.Mesh(UNIT.sphere, M.brass()); knob.scale.setScalar(0.035); knob.position.set(0.05, 1.0, -0.92);
-    pivot.add(leaf, knob);
-    const tex = textTexture([{ text: 'للموظفين فقط', size: 70, weight: 900, color: '#f2ead6' }], { w: 512, h: 128, border: null, bg: 'rgba(60,10,10,0.95)' });
-    const sm = this.own(new THREE.MeshBasicMaterial({ map: tex })); sm.userData.ownTexture = tex;
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.15), sm);
-    sign.position.set(0.03, 1.7, -0.51); sign.rotation.y = Math.PI / 2;
-    pivot.add(sign);
-    this.group.add(pivot);
-    this.serviceDoor = { pivot, t: 0, want: 0, pos: V(x + 0.6, 0, z), out: V(x - 1.2, 0, z) };
-  }
   openService(on) { if (this.serviceDoor) this.serviceDoor.want = on ? 1 : 0; }
 
   // Dissection layers: 0 = exoskeleton, 1 = translucent shell + organs, 2 = organs only.
@@ -968,29 +1053,25 @@ class Room {
     for (const l of this.lamps) if (l.flicker) l.mat.emissiveIntensity = l.base * (Math.sin(t * 13 + this.index) > 0.93 || Math.sin(t * 2.7) > 0.985 ? 0.15 : 1);
     this._updateDoor(dt);
     this._updateSeal(dt);
-    // Key reveal: rises out of the plinth into the bell, the bell lifts away; idle hover + glow.
+    // Key reveal: the drawer unlocks and slides out, glowing; the key gleams on its velvet tray.
     if (this.keyState === 'rising') {
-      this.keyT = Math.min(1, this.keyT + dt / 2.4);
+      this.keyT = Math.min(1, this.keyT + dt / 1.5);
       const k = easeOutCubic(this.keyT);
-      this.key.position.y = 0.7 + 0.62 * k;
-      this.jar.position.y = 1.07 + 0.75 * easeInCubic(clamp((this.keyT - 0.35) / 0.65, 0, 1));
-      this.keyGlow.opacity = 0.5 * k;
+      this.drawer.position.z = this.drawerZ + 0.34 * k;
+      this.keyGlow.opacity = 0.5 * k; this.drawerGlow.opacity = 0.8 * k;
       if (this.keyT >= 1) this.keyState = 'shown';
-    }
-    if (this.keyState === 'shown') {
-      this.key.position.y = 1.32 + Math.sin(t * 2) * 0.03;
+    } else if (this.keyState === 'shown') {
       this.keyGlow.opacity = 0.38 + 0.14 * Math.sin(t * 3.4);
-    }
-    if (this.keyState === 'rising' || this.keyState === 'shown') this.key.rotation.y += dt * 1.2;
+      this.drawerGlow.opacity = 0.65 + 0.15 * Math.sin(t * 2.1);
+    } else if (this.keyState === 'taken') this.drawerGlow.opacity = Math.max(0.18, this.drawerGlow.opacity - dt * 0.5);
     this.ringGlow.opacity = this.keyState === 'taken' ? 0.4 + 0.3 * Math.sin(t * 4) : 0.18 + 0.08 * Math.sin(t * 2);
-    const sd = this.serviceDoor;
-    if (sd && sd.t !== sd.want) {
-      sd.t = sd.want > sd.t ? Math.min(1, sd.t + dt * 1.6) : Math.max(0, sd.t - dt * 2.2);
-      sd.pivot.rotation.y = -easeOutCubic(sd.t) * 1.7;
-    }
+    const tc = this.toolCase;
+    if (tc?.open && tc.t < 1) { tc.t = Math.min(1, tc.t + dt / 0.6); tc.lid.rotation.x = -1.95 * easeOutCubic(tc.t); }
+    updateServiceDoor(this.serviceDoor, dt);
   }
 
   dispose() {
+    this.cams?.dispose();
     disposeTree(this.group);
     this.ownMats.forEach((m) => { if (m.userData.ownTexture) m.userData.ownTexture.dispose(); m.dispose(); });
     this.group.removeFromParent();
@@ -1127,6 +1208,15 @@ class Arena {
     beam.visible = false;
     grp.add(beam);
     this.beam = { obj: beam, t: -1 };
+    // The teacher's service door (left wall, between the columns) and the hall's CCTV cameras.
+    this.serviceDoor = buildServiceDoor(this, -AW / 2, Z(21.9));
+    const camY = 7.6, cx = AW / 2 - 0.36;
+    this.cams = new CameraRig(grp, a, [
+      { x: -cx, y: camY, z: Z(4), yaw: Math.atan2(0.8, -1), nx: 1, nz: 0 },
+      { x: cx, y: camY, z: Z(4), yaw: Math.atan2(-0.8, -1), nx: -1, nz: 0 },
+      { x: -cx, y: camY, z: Z(AD - 4), yaw: Math.atan2(0.8, 1), nx: 1, nz: 0 },
+      { x: cx, y: camY, z: Z(AD - 4), yaw: Math.atan2(-0.8, 1), nx: -1, nz: 0 },
+    ]);
     grp.add(bakeStatic(a));
     this.arch = null;
   }
@@ -1145,9 +1235,12 @@ class Arena {
   dropBeam(x, z) { const b = this.beam; b.obj.visible = true; b.t = 0; b.x = x; b.z = z; b.obj.position.set(x, AH - 0.3, z); b.obj.rotation.set(0, 0.5, 0); }
   get beamLanded() { return this.beam.t >= 1; }
 
+  openService(on) { this.serviceDoor.want = on ? 1 : 0; }
+
   update(dt, t) {
     this._updateDoor(dt);
     this._updateSeal(dt);
+    updateServiceDoor(this.serviceDoor, dt);
     for (const l of this.lamps) l.glow.opacity = 0.35 + 0.2 * Math.sin(t * 3 + l.glow.id);
     const b = this.beam;
     if (b.t >= 0 && b.t < 1) {
@@ -1160,6 +1253,7 @@ class Arena {
   }
 
   dispose() {
+    this.cams.dispose();
     disposeTree(this.group);
     this.ownMats.forEach((m) => { if (m.userData.ownTexture) m.userData.ownTexture.dispose(); m.dispose(); });
     this.group.removeFromParent();
@@ -1282,11 +1376,29 @@ export class Gallery {
     const tz = Z(TERMINAL[1]);
     set(3, V(TERMINAL[0], H - 0.4, tz + 2.2), V(TERMINAL[0], UP + 1.2, tz), 22, 0.4, 0xffd8a0);
     set(4, V(0, H - 0.4, r.z1 + 3.0), V(0, UP + 1.4, r.z1), 32, 0.5, 0xcfe0ff);
-    set(5, V(0, H - 0.4, Z(KEY_D - 2.4)), V(0, 1.0, Z(KEY_D)), r.keyState === 'hidden' ? 9 : 36, 0.32, 0xffe6b0);
+    this.aimKeySpot(r);
     set(6, V(0, H - 0.5, Z(Math.max(1, ST - 1.5))), V(0, 0, Z(ST + 6)), 26, 0.72, 0xffe8c8);
     this.alarm.position.set(0, H - 0.6, Z(22));
   }
-  keyLight(on) { const s = this.spots[5]; if (this.rooms.get(this.current)?.arena) return; s.userData.base = on ? 36 : 9; }
+  // Spot 5 follows the key: the far end of the corridor while it is hidden, the open cabinet drawer once
+  // it is revealed, the anchor ring after it is taken.
+  aimKeySpot(r = this.rooms.get(this.current)) {
+    if (!r || r.arena) return;
+    const s = this.spots[5], ks = r.keyState;
+    s.distance = 18; s.penumbra = 0.65; s.decay = 2;
+    if (ks === 'rising' || ks === 'shown') {
+      const p = r.keyPos;
+      s.position.set(p.x * 0.72, HS - 0.25, p.z + 1.3); s.target.position.copy(p);
+      s.angle = 0.42; s.userData.base = 34; s.color.setHex(0xffe6b0);
+    } else if (ks === 'taken') {
+      s.position.set(0, H - 0.4, r.Z(KEY_D - 2.4)); s.target.position.set(0, ANCHOR.y, r.Z(ANCHOR.d));
+      s.angle = 0.3; s.userData.base = 30; s.color.setHex(0xc8ffd8);
+    } else {
+      s.position.set(0, H - 0.4, r.Z(KEY_D - 2.4)); s.target.position.set(0, 1.0, r.Z(KEY_D));
+      s.angle = 0.32; s.userData.base = 9; s.color.setHex(0xffe6b0);
+    }
+  }
+  rig() { return this.rooms.get(this.current)?.cams || null; }
 
   // Outdoors: keep lamps that stay among the nearest, hand freed spots to newly-near lamps.
   _assignLamps(p) {

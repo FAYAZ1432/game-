@@ -1,21 +1,25 @@
 // Global tuning constants shared by every module (single source of truth).
 
-// Each of the 10 sections: a stair hall coming down from the previous upper floor, a tall corridor
-// with four ground-floor side rooms (exhibits, explanations, a PC), the key pedestal, and at the far end
-// an upper floor (mezzanine) reached only with the grappling hook, holding the door and the quiz board.
+// Each of the 10 sections: a stair hall coming down from the previous upper floor, a wide nave with
+// colonnaded aisles, a transept whose two end bays are unlit, two dark storage alcoves and four HIDDEN
+// side rooms (exhibits, explanations, a PC, the key) whose entrances are disguised (velvet curtain,
+// hinged painting, sliding bookcase, low passage behind a folding screen). At the far end an upper floor
+// (mezzanine) reached only with the grappling hook holds the door and the quiz board.
 export const ROOM = {
-  W: 14,          // width  (x: -W/2 .. W/2)
-  D: 25,          // depth  (section i spans z: -i*D .. -(i+1)*D)
+  W: 26,          // ground-floor width (x: -W/2 .. W/2): nave + aisles + hidden rooms / bays / alcoves
+  MW: 14,         // stair hall + upper floor width (x: -MW/2 .. MW/2) = the aisles' outer walls
+  D: 38.4,        // depth (section i spans z: -i*D .. -(i+1)*D)
   H: 9.0,         // nave ceiling height
+  HG: 5.5,        // aisle / transept bay ceiling height (the colonnade carries the clerestory above it)
   WALL: 0.3,      // wall thickness (each section owns half on shared walls)
   DOOR_W: 2.6,
   DOOR_H: 3.4,
   COUNT: 10,
   UP: 4.2,        // upper floor (mezzanine) level: the door, quiz board and upper PC
-  ST: 6.4,        // stair hall depth: 1.2 m landing at UP + a flight down to the corridor
-  CW: 5.2,        // corridor width
-  HS: 4.0,        // side-room ceiling height
-  MZ: 19.0,       // distance into the section of the mezzanine front wall
+  ST: 6.4,        // stair hall depth: 1.2 m landing at UP + a flight down to the nave
+  CW: 8.0,        // nave width (between the two colonnades)
+  HS: 4.0,        // hidden rooms / storage alcoves ceiling height
+  MZ: 32.4,       // distance into the section of the mezzanine front wall
 };
 
 // Final hall (after section 10): the fight with the giant arthropod. Exit door leads to the street.
@@ -80,7 +84,7 @@ export const QUALITY = {
 
 // Atmosphere: indoor/outdoor fog + exposure targets (engine lerps between them), night sky, dust.
 export const ATMOS = {
-  FOG_IN: 0x030506, DENSITY_IN: 0.045, EXPOSURE_IN: 1.05,
+  FOG_IN: 0x030506, DENSITY_IN: 0.034, EXPOSURE_IN: 1.05,
   FOG_OUT: 0x0e121b, DENSITY_OUT: 0.021, EXPOSURE_OUT: 1.22,
   SKY_ZENITH: 0x02040a, SKY_HORIZON: 0x161a24, SKY_GLOW: 0x3c2612,
   MOON_DIR: [-0.36, 0.42, -0.83],   // toward the moon (above the museum seen from the approach)

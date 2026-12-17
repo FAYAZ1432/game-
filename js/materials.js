@@ -200,6 +200,14 @@ export const granite = () => once('granite', () => {
 export const wood = () => pbr('wood', TX.woodMaps, { normalScale: new THREE.Vector2(0.6, 0.6) });
 export const bark = () => pbr('bark', TX.barkMaps, { normalScale: new THREE.Vector2(1.2, 1.2) });
 export const frond = () => once('frond', () => new THREE.MeshStandardMaterial({ map: TX.frondTexture(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.7 }));
+// Heavy velvet drape: dense pile (sheen) over a deep dyed base, fully rough.
+export const velvet = (color = 0x4a0710) => once(`velvet:${color}`, () => new THREE.MeshPhysicalMaterial({
+  color, roughness: 0.92, metalness: 0, sheen: 1, sheenColor: new THREE.Color(0xff5a6e), sheenRoughness: 0.42, side: THREE.DoubleSide,
+}));
+// Linen dust sheets over stored statues and cases.
+export const dustSheet = () => once('dustSheet', () => new THREE.MeshPhysicalMaterial({
+  color: 0xc9c2b2, roughness: 0.96, metalness: 0, sheen: 0.35, sheenColor: new THREE.Color(0xffffff), sheenRoughness: 0.8,
+}));
 export const paint = (color, rough = 0.55, metal = 0.3) => once(`paint:${color}:${rough}:${metal}`, () => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal }));
 export const vertexPaint = (rough = 0.6) => once(`vpaint:${rough}`, () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: rough, metalness: 0.1 }));
 export const carPaint = () => once('carPaint', () => new THREE.MeshPhysicalMaterial({ vertexColors: true, metalness: 0.55, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.05 }));

@@ -666,6 +666,30 @@ export class Audio {
     this._noise(1.1, { type: 'bandpass', freq: 520, q: 1.4, gain: 0.2, attack: 0.08, decay: 1.1, when: 0.2, pan, sweepTo: 380 });
     this._tone(95, 0.12, { gain: 0.18, when: 1.25, pan });
   }
+  curtain(pan = 0) { // heavy velvet dragged along a brass rod: rings rattling, cloth swishing
+    this._noise(0.9, { type: 'bandpass', freq: 2600, q: 0.7, gain: 0.16, attack: 0.05, decay: 0.9, pan, sweepTo: 1400 });
+    this._noise(0.7, { type: 'lowpass', freq: 700, gain: 0.2, attack: 0.08, decay: 0.7, when: 0.05, pan });
+    for (let i = 0; i < 7; i++) this._tone(2900 + Math.random() * 900, 0.05, { type: 'triangle', gain: 0.025, when: 0.04 + i * 0.1 + Math.random() * 0.03, pan });
+  }
+  hinge(pan = 0) { // an old hinge groaning as the painting swings into the dark
+    this._noise(0.02, { type: 'bandpass', freq: 3200, q: 3, gain: 0.2, decay: 0.02, pan });
+    this._tone(310, 1.2, { type: 'sawtooth', gain: 0.05, attack: 0.12, when: 0.05, slideTo: 520, detune: 12, pan });
+    this._tone(470, 1.0, { type: 'square', gain: 0.018, attack: 0.15, when: 0.15, slideTo: 380, pan });
+    this._noise(1.3, { type: 'bandpass', freq: 420, q: 1.2, gain: 0.14, attack: 0.1, decay: 1.3, when: 0.05, pan });
+    this._tone(80, 0.25, { gain: 0.18, when: 1.35, pan });
+  }
+  grind(pan = 0) { // a loaded bookcase scraping across marble
+    this._noise(1.7, { type: 'bandpass', freq: 240, q: 0.9, gain: 0.32, attack: 0.15, decay: 1.7, pan, sweepTo: 180 });
+    this._noise(1.6, { type: 'highpass', freq: 3000, gain: 0.05, attack: 0.2, decay: 1.6, pan });
+    this._tone(55, 1.6, { gain: 0.14, attack: 0.2, pan });
+    this._tone(90, 0.2, { gain: 0.2, when: 1.7, pan });
+  }
+  secret() { // stepping into a hidden room: a low swell and a soft glassy chime
+    this._tone(98, 1.8, { gain: 0.12, attack: 0.4 });
+    this._tone(147, 1.6, { gain: 0.06, attack: 0.5, when: 0.1 });
+    this._tone(880, 1.1, { type: 'triangle', gain: 0.04, attack: 0.02, when: 0.35 });
+    this._tone(1320, 0.9, { type: 'triangle', gain: 0.025, attack: 0.02, when: 0.5 });
+  }
   cry() { // the old man's cry as the jaws close on him: a strained, breaking "ah"
     if (!this.ctx) return;
     const ctx = this.ctx, t0 = this.t, d = 1.1;

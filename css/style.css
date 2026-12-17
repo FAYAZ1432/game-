@@ -274,6 +274,10 @@ body.cine #room-card, body.cine #quick-bar, body.cine #bottom-hud, body.cine #cr
 #cctv.talk .cc-wave i:nth-child(4) { animation-delay: -0.08s; } #cctv.talk .cc-wave i:nth-child(5) { animation-delay: -0.22s; }
 @keyframes ccWave { from { height: 3px; } to { height: 14px; } }
 .cc-name { padding: 6px 10px; font-size: 12px; font-weight: 700; color: #ffd9a0; background: rgba(0,0,0,0.6); }
+/* Night vision (a gallery camera on the feed): green phosphor, hot highlights, heavier noise */
+#cctv.ir #cctv-view .cc-filter { -webkit-backdrop-filter: grayscale(1) sepia(0.6) hue-rotate(55deg) saturate(1.6) contrast(1.25) brightness(1.15); backdrop-filter: grayscale(1) sepia(0.6) hue-rotate(55deg) saturate(1.6) contrast(1.25) brightness(1.15); }
+#cctv.ir.live .cc-static { opacity: 0.14; }
+#cctv.ir .cc-name { color: #9dffb8; }
 @media (max-width: 720px) { #cctv { width: 210px; top: 66px; } #cctv-view { height: 118px; } }
 
 /* ---------- Final fight HUD ---------- */

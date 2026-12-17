@@ -19,6 +19,7 @@ import { Grapple } from './hook.js';
 import { Teacher } from './teacher.js';
 import { Preview } from './preview.js';
 import { Feed } from './cctv.js';
+import { ambientAt } from './ambient.js';
 import * as M from './materials.js';
 import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY, TEACHER, groupFacts } from './content.js';
 import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK, KNIFE, FIGHT } from './config.js';
@@ -26,7 +27,7 @@ import { shuffle, toAr, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).has('debug');
-const { W, UP, COUNT } = ROOM;
+const { MW, UP, COUNT } = ROOM;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // ---------- Settings ----------
@@ -51,7 +52,11 @@ const feed = new Feed(engine.renderer);           // CCTV: the security room, dr
 const pip = { scene: feed.scene, camera: feed.camera, rect: null, active: false };
 engine.setPip(pip);
 let ccOn = false, ccT = 0;
-const BURST_D = 20.4;                             // corridor chase: where it breaks through the upper-floor wall
+const BURST_D = LAYOUT.MZ + 1.4;                  // corridor chase: where it breaks through the upper-floor wall
+// Night-vision view through one of the section's cameras (the teacher's hints about hidden entrances).
+const irCam = new THREE.PerspectiveCamera(58, 300 / 170, 0.08, 80);
+irCam.layers.mask = engine.camera.layers.mask;
+let irI = -1;                                     // camera shown on the feed (-1 = the security room)
 const groundAt = (x, z) => gallery.groundAt(x, z);
 player.groundAt = groundAt;
 player.surfaceAt = (x, z) => gallery.surfaceAt(x, z);
@@ -98,6 +103,7 @@ const S = {
   cd: { shell: 0, dash: 0 },
   xray: false, hasTools: false, hasKey: false, upper: false,
   introDone: false, awake: false,
+  hunt: { t: 0, next: 1e9 }, // hidden-room search: time in this corridor, next hint
   slashCD: 0, parryCD: 0, slowT: 0, tipCD: 0, dreadT: 30, quakeT: 0, flickT: 0, lastShift: 0,
   msg: {},
   paused: false,
@@ -140,9 +146,11 @@ function objectives() {
   }
   const r = curRoom(); if (!r) return;
   const v = r.viewedCount, n = r.exhibits.length, keyTaken = r.keyState === 'taken', solved = r.quizState === 'solved';
+  const found = r.hidden.filter((h) => h.found).length, all = r.hidden.length;
   ui.setObjectives([
+    { text: `🔦 ابحث عن الغرف المخفية في الممر (${toAr(found)}/${toAr(all)})`, state: found === all ? 'done' : S.upper ? '' : 'active' },
     { text: `شرّح العينات واقرأ شروحاتها (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
-    { text: r.keyState === 'hidden' ? 'ابحث عن المفتاح المخبأ في الغرف الجانبية' : `خذ المفتاح من درج الخزانة في ${r.keyRoomName}`, state: keyTaken ? 'done' : v === n ? 'active' : '' },
+    { text: r.keyState === 'hidden' ? 'ابحث عن المفتاح المخبأ في الغرف المخفية' : `خذ المفتاح من درج الخزانة في ${r.keyRoomName}`, state: keyTaken ? 'done' : v === n ? 'active' : '' },
     { text: 'صوّب الخطاف نحو الحلقة المعلقة وانقر', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
     { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : S.upper ? 'active' : '' },
     { text: r.last ? 'اعبر الباب إلى القاعة الكبرى' : 'اعبر الباب إلى الممر التالي', state: solved ? 'active' : '' },
@@ -151,9 +159,11 @@ function objectives() {
 
 // ---------- Dialogue: over the CCTV (feed + radio voice) or the teacher in person ----------
 // lines: string | { text, dur, urgent }. Left click on empty space skips a line when skip is allowed.
-function talk(lines, { skip = true, onLine, onDone, urgent = false, via = 'cctv' } = {}) {
+// cam: { i, target } = he turns that camera toward target and its night-vision picture is on the feed.
+function talk(lines, { skip = true, onLine, onDone, urgent = false, via = 'cctv', cam = null } = {}) {
   if (via === 'cctv') cctvUp(); else cctvDown(0);
-  S.talk = { lines, i: -1, t: 0, dur: 0, skip, onLine, onDone, urgent, via };
+  if (cam && via === 'cctv') irOn(cam.i, cam.target); else irOff();
+  S.talk = { lines, i: -1, t: 0, dur: 0, skip, onLine, onDone, urgent, via, cam };
   nextLine();
 }
 function nextLine() {
@@ -161,6 +171,7 @@ function nextLine() {
   T.i++;
   if (T.i >= T.lines.length) {
     S.talk = null; ui.subtitle(null); ui.cctvTalk(false);
+    if (T.cam) irOff();
     T.onDone?.();
     if (!S.talk) {
       const q = S.talkQ.shift();
@@ -193,7 +204,7 @@ function say(lines, opts = {}) {
   if (S.talk) { S.talkQ.push({ lines, opts: o }); return; }
   talk(lines, o);
 }
-function stopTalk() { S.talk = null; S.talkQ.length = 0; ui.subtitle(null); ui.cctvTalk(false); cctvDown(0); }
+function stopTalk() { S.talk = null; S.talkQ.length = 0; ui.subtitle(null); ui.cctvTalk(false); irOff(); cctvDown(0); }
 function tip(i) {
   if (S.talk || S.tipCD > 0 || S.fight?.sac) return;
   S.tipCD = 6.5;
@@ -202,7 +213,7 @@ function tip(i) {
 
 // ---------- CCTV: the watching camera, the feed window, the speaker ----------
 function camLabel() {
-  const n = (gallery.rig()?.active ?? 0) + 1;
+  const n = (irI >= 0 ? irI : gallery.rig()?.active ?? 0) + 1;
   return S.room >= COUNT ? `HALL · CAM ${n}` : `SEC ${String(Math.max(0, S.room) + 1).padStart(2, '0')} · CAM ${n}`;
 }
 function camPan() {
@@ -224,6 +235,29 @@ function cctvUp() {
   audio.cctvOn(camPan());
   audio.servo(camPan());
 }
+// Night vision: one of the section's cameras on the feed instead of the security room.
+function irOn(i, target) {
+  const rig = gallery.rig();
+  if (!rig || i === undefined || i < 0) { irOff(); return; }
+  irI = i;
+  rig.focus(i, target);
+  rig.viewFrom(i, irCam);
+  pip.scene = engine.scene; pip.camera = irCam; pip.ir = true;
+  if (pip.rect) { irCam.aspect = pip.rect.w / Math.max(1, pip.rect.h); irCam.updateProjectionMatrix(); }
+  const L = camLabel();
+  ui.cctvIR(true, `📹 ${L} · رؤية ليلية`);
+  $('cc-cam').textContent = L;
+  feed.setLabel(L);
+  audio.servo(camPan());
+}
+function irOff() {
+  if (irI < 0) return;
+  irI = -1;
+  gallery.rig()?.focus(-1);
+  pip.scene = feed.scene; pip.camera = feed.camera; pip.ir = false;
+  ui.cctvIR(false);
+  if (ccOn) { const L = camLabel(); $('cc-cam').textContent = L; feed.setLabel(L); }
+}
 function cctvDown(delay = 0) {
   clearTimeout(ccT);
   if (!ccOn) return;
@@ -234,7 +268,13 @@ function cctvDown(delay = 0) {
     setTimeout(() => { if (!ccOn) { pip.active = false; feed.show(false); } }, 230);
   }, delay * 1000);
 }
-window.addEventListener('resize', () => { if (pip.active) { pip.rect = ui.cctvRect(); feed.setAspect(pip.rect.w / Math.max(1, pip.rect.h)); } });
+window.addEventListener('resize', () => {
+  if (!pip.active) return;
+  pip.rect = ui.cctvRect();
+  const a = pip.rect.w / Math.max(1, pip.rect.h);
+  feed.setAspect(a);
+  irCam.aspect = a; irCam.updateProjectionMatrix();
+});
 
 // ---------- Game flow ----------
 async function boot() {
@@ -276,7 +316,7 @@ function resetWorld() {
   Object.assign(S, {
     chase: null, fight: null, arena: null, cine: null, talk: null, pending: null, look: null, cue: newCues(),
     stats: newStats(), powers: noPowers(), abilities: [], cd: { shell: 0, dash: 0 },
-    hasTools: false, hasKey: false, upper: false, introDone: false, awake: false,
+    hasTools: false, hasKey: false, upper: false, introDone: false, awake: false, hunt: { t: 0, next: 1e9 },
     slashCD: 0, parryCD: 0, slowT: 0, tipCD: 0, dreadT: 30, flickT: 0, msg: {},
   });
   tools();
@@ -374,6 +414,7 @@ function giveTools() {
 }
 function endIntro() {
   ui.message(STORY.messages.intro, true);
+  S.hunt.next = S.hunt.t + 35;
   S.dreadT = 25 + Math.random() * 15;
   objectives();
 }
@@ -470,6 +511,53 @@ function openDissection(ex, r) {
   });
 }
 
+// ---------- The search: hidden rooms, Professor Youssef's hints over the cameras ----------
+// Walking into a hidden room marks it found. Now and then (never during a chase or while he is talking)
+// he turns the camera that sees the entrance of the room you most need toward it, its night-vision picture
+// comes up on the feed, and he says what he sees: there is never a code or a lock, only a clue to notice.
+function needRoom(r) {
+  const open = r.hidden.filter((h) => !h.found && h.secret);
+  if (!open.length) return null;
+  const unread = (h) => r.exhibits.some((e) => e.slot === h.k && !e.viewed);
+  const keyWait = r.keyState === 'rising' || r.keyState === 'shown';
+  return (keyWait && open.find((h) => h === r.keyRoom)) || open.find(unread) || open.find((h) => h === r.keyRoom) || open[0];
+}
+function hint(r, h) {
+  const sec = h.secret;
+  const text = STORY.hidden[sec.kind].replace('{p}', sec.place).replace('{c}', toAr(sec.cam + 1));
+  say([{ text, dur: 7.5 }], { cam: { i: sec.cam, target: sec.look } });
+  ui.message(text, true);
+}
+function foundRoom(r, h) {
+  h.found = true;
+  S.hunt.next = Math.max(S.hunt.next, S.hunt.t + 40);
+  audio.secret();
+  ui.toast(`🚪 وجدت غرفة مخفية: ${h.name} (${toAr(r.hidden.filter((x) => x.found).length)}/${toAr(r.hidden.length)})`, 3200);
+  objectives();
+}
+function updateHunt(dt) {
+  const r = curRoom(), H = S.hunt;
+  if (!r?.hidden || S.room < 0 || S.room >= COUNT) return;
+  H.t += dt;
+  const here = r.roomAt(player.pos.x, player.pos.z);
+  if (here && !here.found) foundRoom(r, here);
+  if (S.upper || S.talk || S.chase || H.t < H.next) return;
+  const need = needRoom(r);
+  H.next = H.t + (need ? 55 : 30);
+  if (need) hint(r, need);
+}
+// A disguised entrance clicked (flashlight on): the curtain is drawn aside, the painting swings in, the
+// bookcase grinds along the wall.
+function openSecret(r, sec) {
+  if (!r.openSecret(sec)) return;
+  const dx = sec.look.x - player.pos.x, dz = sec.look.z - player.pos.z, l = Math.hypot(dx, dz) || 1;
+  const pan = clamp((dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw)) / l, -1, 1);
+  if (sec.kind === 'curtain') audio.curtain(pan);
+  else if (sec.kind === 'painting') audio.hinge(pan);
+  else audio.grind(pan);
+  player.addTrauma(sec.kind === 'shelf' ? 0.12 : 0.04);
+}
+
 // ---------- Key, hook, quiz, PC ----------
 // Every explanation read: the hidden lock in the cabinet clicks, the drawer slides out, lit.
 function revealKey(r) {
@@ -538,6 +626,7 @@ function interact() {
     case 'terminal': openQuiz(r); break;
     case 'door': if (!r.arena && r.doorState === 'locked') openQuiz(r); break;
     case 'pc': openPC(); break;
+    case 'secret': openSecret(r, it.secret); break;
     default: break;
   }
 }
@@ -598,10 +687,10 @@ function spawnOpeningMonster() {
 // Corridor: it bursts out of the side wall of the upper floor, on the side away from you.
 function spawnMonster() {
   const r = curRoom(), s = S.chase.side;
-  const z = r.Z(BURST_D), x = s * (W / 2 - 0.4);
+  const z = r.Z(BURST_D), x = s * (MW / 2 - 0.4);
   const dir = new THREE.Vector3(-s, 0, 0);
   monster.spawn(new THREE.Vector3(x, 0, z), dir);
-  breach(r.group, s * (W / 2 - 0.01), UP + 1.9, z, -s * Math.PI / 2);
+  breach(r.group, s * (MW / 2 - 0.01), UP + 1.9, z, -s * Math.PI / 2);
   fx.rockfall(x - s * 1.2, z, 2.5, 2.5, 30, { y: UP + 3, burst: 3, dir });
   fx.puff(x, UP + 1, z, 60, 1.5);
   audio.burst();
@@ -626,6 +715,7 @@ function enterNext() {
   ui.flash(0.2);
   if (monster.state !== 'hidden' && monster.headPos.z < prev.z1 + 4) { monster.pin(); audio.roar(0.5); }
   S.chase = null; S.upper = false; S.hasKey = false; S.msg = {};
+  S.hunt = { t: 0, next: 50 };
   player.drainMul = 1;
   tools();
   gallery.alarm.intensity = 0; gallery.flicker = 0;
@@ -1069,6 +1159,11 @@ function hintFor(it) {
     case 'terminal': return it.room.quizState === 'solved' ? '✔ تم الحل' : '🖱️ لوحة أسئلة الباب';
     case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : '🖱️ أجب عن أسئلة اللوحة لفتح الباب';
     case 'pc': return '🖥️ قاعدة بيانات المفصليات';
+    case 'secret': return {
+      curtain: '🔦 الستارة تتحرك… خلفها فراغ. انقر لإزاحتها',
+      painting: '🔦 اللوحة ليست مثبتة بالجدار… انقر لدفعها',
+      shelf: '🔦 آثار جرّ على الأرض… انقر لدفع الخزانة',
+    }[it.secret.kind] || null;
     default: return null;
   }
 }
@@ -1077,7 +1172,8 @@ function updateHover() {
   if (!input.locked || ui.modal || S.room < 0 || S.cine || S.pending) { ui.hint(null); return; }
   raycaster.setFromCamera(center, engine.camera);
   raycaster.far = PLAYER.REACH;
-  const hit = raycaster.intersectObjects(gallery.hits(), false)[0];
+  // A disguised entrance only gives itself away under the torch.
+  const hit = raycaster.intersectObjects(gallery.hits(), false).find((h) => player.flashOn || h.object.userData.interact?.type !== 'secret');
   if (hit) { hover = hit.object; ui.hint(hintFor(hover.userData.interact)); return; }
   if (S.hasTools && !grapple.active) {
     raycaster.far = HOOK.RANGE;
@@ -1129,7 +1225,7 @@ function updateChase(dt) {
         c.cracked = true;
         const r = curRoom();
         audio.crack(c.side * 0.8); audio.rumble(0.7, 1.4);
-        fx.puff(c.side * (W / 2 - 0.4), UP + 2.4, r.Z(BURST_D), 26, 0.6);
+        fx.puff(c.side * (MW / 2 - 0.4), UP + 2.4, r.Z(BURST_D), 26, 0.6);
         player.addTrauma(0.22 * gripK());
       }
     }
@@ -1221,7 +1317,10 @@ function updatePlay(dt, t) {
   if (S.room < 0) { if (player.pos.z < -1.5) enterGallery(); }
   else if (S.room < COUNT) {
     if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
-    else if (!S.chase) updateDread(dt);
+    else {
+      if (!S.chase) updateDread(dt);
+      updateHunt(dt);
+    }
   } else if (S.room === COUNT && S.arena === 'escape') {
     updateEscape(dt);
     if (player.pos.z < gallery.arena.z1 - 1.0) { startOutro(); return; }
@@ -1237,7 +1336,7 @@ function updateTitle(t) {
   cam.lookAt(Math.sin(t * 0.12 + 1.5) * 1.2, 1.7, -13);
 }
 
-const vmLight = { hemi: gallery.hemi, env: null, envIntensity: 1, flashOn: true, outdoor: false };
+const vmLight = { hemi: gallery.hemi, env: null, envIntensity: 1, flashOn: true, outdoor: false, amb: 1 };
 
 // ---------- Loop ----------
 const timer = new THREE.Timer();
@@ -1269,9 +1368,11 @@ engine.renderer.setAnimationLoop(() => {
     if (rig.switched && ccOn) { const L = camLabel(); $('cc-cam').textContent = L; feed.setLabel(L); audio.servo(camPan()); }
   }
   if (pip.active) feed.update(dt, t);
+  if (pip.ir && rig && irI >= 0) rig.viewFrom(irI, irCam);
   vm.lower(!!ui.modal && ui.modal !== 'info');
   vmLight.env = engine.scene.environment; vmLight.envIntensity = engine.scene.environmentIntensity;
   vmLight.flashOn = player.flashOn; vmLight.outdoor = !!engine.outdoor;
+  vmLight.amb = engine.outdoor ? 1 : ambientAt(player.pos.x, player.pos.z);
   vm.update(dt, t, player, vmLight);
   gallery.casters = monster.state !== 'hidden' ? monster.segs : null;
   gallery.debris = fx.moving;
@@ -1387,7 +1488,7 @@ if (DEBUG) {
     __game: {
       engine, gallery, monster, player, teacher, vm, grapple, S, ui, fx, audio, LAYOUT, feed, pip,
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
-      startSacrifice, stopTalk, say,
+      startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
     },
   });

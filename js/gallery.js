@@ -3,14 +3,19 @@
 // alarm, lantern, moon, hemisphere). The light count never changes, so moving between sections, the
 // arena and the street never recompiles shaders.
 //
-// Section layout (d = distance into the section, world z = z0 - d):
-//   d 0..6.4    stair hall: 1.2 m landing at the upper-floor level (UP), carpeted flight down
-//               (section 0: flat vestibule with the street entrance instead)
-//   d 6.4..19   tall corridor (nave) with four ground-floor side rooms: 3 exhibit rooms
-//               (specimen + explanation board + engraved plate) and a PC room; the key is hidden in a
-//               specimen cabinet in one of the side rooms; CCTV cameras watch every space
-//   d 19..25    upper floor (mezzanine) reached only with the grappling hook (anchor ring over the
-//               balustrade): bronze door at z1, quiz board, a second PC
+// Section layout (x across, d = distance into the section, world z = z0 - d):
+//   d 0..6.4     stair hall (14 m wide): 1.2 m landing at the upper-floor level (UP), carpeted flight down
+//                (section 0: flat vestibule with the street entrance instead)
+//   d 6.4..32.4  the great nave (8 m, 9 m high, coffered), fluted colonnades, a bronze arthropod at the
+//                crossing; dim side aisles (to x = +-7) behind the columns; a transept bay on each side
+//                (d 14.6..19.6, out to x = +-13) and a dark storage alcove at the far end of each aisle
+//   four hidden rooms between the aisles and the outer walls (x 7.3..13): 3 exhibit rooms (specimen +
+//                explanation board + engraved plate) and a PC room; the key is in a specimen cabinet in one
+//                of them. No doors, codes or locks: every entrance is disguised (velvet curtain, hinged
+//                painting, sliding bookcase, folding screen) among identical decoys, in the dark, and
+//                found with the flashlight and Professor Youssef's hints over the CCTV
+//   d 32.4..38.4 upper floor (mezzanine) reached only with the grappling hook (anchor ring over the
+//                balustrade): bronze door at z1, quiz board, a second PC
 import * as THREE from 'three';
 import { ROOM, DOOR, ATMOS, ARENA } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
@@ -20,28 +25,49 @@ import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './sp
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
 import { CameraRig } from './cctv.js';
+import { setZones } from './ambient.js';
 import { toAr, easeOutCubic, easeInCubic, easeOutBounce, clamp } from './util.js';
 
-const { W, D, H, WALL, DOOR_W, DOOR_H, UP, ST, CW, HS, MZ } = ROOM;
+const { W, MW, D, H, HG, WALL, DOOR_W, DOOR_H, UP, ST, CW, HS, MZ } = ROOM;
 const HALF = WALL / 2;
 const LAND = 1.2;                               // landing depth at the top of a stair hall
 const STEPS = 22;                               // risers per flight
-const CX = CW / 2;                              // corridor half width
-const SX0 = CX + WALL;                          // side-room inner face (x)
-const SXC = (SX0 + W / 2) / 2;                  // side-room centre line (x)
-const ROWS = [[ST + WALL, 12.7], [13.0, MZ]];   // side-room rows along d
-const ROWC = ROWS.map(([a, b]) => (a + b) / 2);
-const DW2 = 1.9, DH2 = 2.9;                     // side-room doorways
+// Ground floor plan (x across, d = depth into the section).
+const CX = CW / 2;                              // 4.0   colonnade line (nave half width)
+const GX = MW / 2;                              // 7.0   aisle outer wall = stair hall / upper floor half width
+const OX = W / 2;                               // 13.0  outer wall
+const RX0 = GX + WALL;                          // 7.3   hidden rooms: inner face on the aisle side
+const RXC = (RX0 + OX) / 2;                     // 10.15 hidden rooms / bays / alcoves centre line
+const AIS = CX + 0.32;                          // aisle starts past the architrave
+const TR = [14.6, 19.6];                        // transept: centre lines of its end-bay walls
+const AL = 27.8;                                // storage alcove front wall (centre line)
+const FRONT = [ST + WALL, TR[0] - HALF];        // hidden rooms A / B interior (d)
+const BACK = [TR[1] + HALF, AL - HALF];         // hidden rooms C / D interior (d)
+const SPANS = [FRONT, BACK];
+const ALC_DOOR = [28.6, 31.6];                  // alcove opening in the aisle wall (d)
+const COL_D = [8.7, 11.65, TR[0], TR[1], 22.7, 25.7, 28.7]; // colonnade columns
+const COL_H = HG - 0.62;                        // column height (up to the architrave)
+const CROSS_D = (TR[0] + TR[1]) / 2;            // the crossing: bronze centrepiece under spot 6
+const DW2 = 1.9, DH2 = 2.9, DH_LOW = 2.2;       // secret doorways (the passage behind a screen is low)
 const MZF = MZ + 0.5;                           // walkable mezzanine starts here (front wall + balustrade)
-const KEY_D = 17.4;                             // corridor end (spot target before the key is found)
-// Side rooms that can hide the key cabinet: [side, row] and how the teacher names them.
-const KEY_ROOMS = [[-1, 0], [1, 0], [-1, 1], [1, 1]];
-const KEY_NAMES = ['الغرفة اليسرى الأولى', 'الغرفة اليمنى الأولى', 'الغرفة اليسرى الثانية', 'غرفة الحاسوب'];
+const KEY_D = MZ - 1.6;                         // nave end (spot target before the key is found)
+// Hidden room k = 0..3: [side, row] -> A (front left), B (front right), C (back left), D (back right).
+const ROOM_SIDES = [[-1, 0], [1, 0], [-1, 1], [1, 1]];
+// Every candidate spot gets the same dressing; exactly one per room is the real entrance:
+// 'g' = the aisle wall (curtain / painting), 'bF' / 'bB' = a transept bay wall, 'aF' = the alcove wall
+// (bookcase / folding screen).
+const CANDS = [
+  [{ w: 'g', d: 8.75 }, { w: 'g', d: 12.4 }, { w: 'bF' }],
+  [{ w: 'bB' }, { w: 'g', d: 21.8 }, { w: 'g', d: 25.6 }, { w: 'aF' }],
+];
+const WALL_D = { bF: TR[0], bB: TR[1], aF: AL };
+const FACE_N = { bF: 1, bB: -1, aF: 1 };        // dressed face of that wall: +1 = toward +d, -1 = toward -d
 const ANCHOR = { y: H - 1.45, d: MZ + 0.15 };   // hook ring over the balustrade
 const LANDING_D = MZ + 1.6;                     // where the hook sets the player down
-const SLOTS = [[-SXC, ROWC[0]], [SXC, ROWC[0]], [-SXC, ROWC[1]]]; // exhibit rooms L1, R1, L2 (R2 = PC room)
+const SLOTS = [[-RXC, (FRONT[0] + FRONT[1]) / 2], [RXC, (FRONT[0] + FRONT[1]) / 2], [-RXC, (BACK[0] + BACK[1]) / 2]]; // exhibit rooms A, B, C (D = PC room)
 const TERMINAL = [DOOR_W / 2 + 1.25, D - 1.1];  // quiz board on the upper floor, beside the door
 const PSH = H - 1.32;                           // pilaster shaft height
+const STATUES = ['scorpion', 'lobster', 'beetle', 'crab', 'spider', 'horseshoe', 'centipede', 'grasshopper', 'trilobite', 'scorpion'];
 // Indoor bounce fill: calibrated so diffuse surfaces keep the brightness the old studio env gave.
 const HEMI_IN = { sky: 0xfffaf3, ground: 0x665950, intensity: 1.0 };
 const NC = { cast: false };
@@ -234,6 +260,134 @@ function posterTexture() {
   });
 }
 
+// ---------- Hidden-entrance dressing (curtains, paintings, bookcases, screens) ----------
+// Deterministic per-section randomness: where the entrances are and how the decoys look.
+function mulberry(a) {
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Monumental naturalist oil paintings, PAINT_N canvases per section in one atlas: a varnished ground,
+// a moody shore and a great arthropod in the foreground, craquelure, darkened varnish, brush grain.
+const PAINT_N = 8;
+function drawPainting(g, ox, w, h, R) {
+  g.save(); g.translate(ox, 0);
+  const pal = [['#2b2416', '#4c3f22', '#8a6d3b'], ['#1c2420', '#33433a', '#7a8a62'], ['#2a1a14', '#4e2e22', '#a0643c'], ['#161c24', '#2c3a46', '#6f8496']][Math.floor(R() * 4)];
+  const sky = g.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, pal[1]); sky.addColorStop(0.52, pal[2]); sky.addColorStop(0.6, pal[0]); sky.addColorStop(1, '#0b0906');
+  g.fillStyle = sky; g.fillRect(0, 0, w, h);
+  const ph = R() * 6;
+  g.fillStyle = 'rgba(18,14,9,0.6)';
+  g.beginPath(); g.moveTo(0, h);
+  for (let x = 0; x <= w; x += 6) g.lineTo(x, h * (0.6 - 0.05 * Math.sin(x * 0.021 + ph) - 0.025 * Math.sin(x * 0.075 + ph * 2)));
+  g.lineTo(w, h); g.fill();
+  // The subject: a segmented arthropod along a gentle curve, jointed legs, long antennae.
+  const n = 6 + Math.floor(R() * 6), cx = w * (0.4 + R() * 0.2), cy = h * (0.7 + R() * 0.07), L = w * (0.6 + R() * 0.22);
+  const ang = -0.28 + R() * 0.56, body = '#120c07', rim = pal[2];
+  g.lineCap = 'round';
+  for (let i = 0; i < n; i++) {
+    const u = i / (n - 1) - 0.5, x = cx + Math.cos(ang) * L * u, y = cy + Math.sin(ang) * L * u + Math.sin(u * 3) * 6;
+    const r = (1 - Math.abs(u) * 1.25) * w * 0.068 + 4;
+    g.strokeStyle = body; g.lineWidth = Math.max(1.5, r * 0.15);
+    for (const sd of [-1, 1]) { g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + sd * r * 0.7, y + r * 1.3, x + sd * r * 1.35 + u * 12, y + r * 2.2); g.stroke(); }
+    g.fillStyle = body; g.beginPath(); g.ellipse(x, y, r * 1.05, r * 0.78, ang, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = rim; g.globalAlpha = 0.32; g.lineWidth = 2; g.beginPath(); g.ellipse(x, y - 1, r * 0.92, r * 0.58, ang, Math.PI * 1.1, Math.PI * 1.9); g.stroke(); g.globalAlpha = 1;
+  }
+  const hx = cx - Math.cos(ang) * L * 0.5, hy = cy - Math.sin(ang) * L * 0.5;
+  g.strokeStyle = body; g.lineWidth = 2.2;
+  for (const sd of [-1, 1]) { g.beginPath(); g.moveTo(hx, hy); g.quadraticCurveTo(hx - w * 0.12, hy - h * 0.1 + sd * 8, hx - w * 0.22, hy - h * 0.17 + sd * 14); g.stroke(); }
+  const vg = g.createRadialGradient(w * 0.5, h * 0.42, w * 0.1, w * 0.5, h * 0.5, h * 0.75);
+  vg.addColorStop(0, 'rgba(255,214,140,0.12)'); vg.addColorStop(1, 'rgba(0,0,0,0.72)');
+  g.fillStyle = vg; g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(0,0,0,0.22)'; g.lineWidth = 0.7;
+  for (let i = 0; i < 70; i++) { let x = R() * w, y = R() * h; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 4; k++) { x += (R() - 0.5) * 26; y += (R() - 0.5) * 26; g.lineTo(x, y); } g.stroke(); }
+  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${R() < 0.5 ? '255,236,200' : '0,0,0'},${0.03 + R() * 0.04})`; g.fillRect(R() * w, R() * h, 2 + R() * 5, 1); }
+  g.restore();
+}
+function paintingAtlas(seed) {
+  const R = mulberry(seed), cw = 256, ch = 384;
+  return canvasTex(cw * PAINT_N, ch, (g) => { g.direction = 'ltr'; for (let i = 0; i < PAINT_N; i++) drawPainting(g, i * cw, cw, ch, R); });
+}
+// Fresh scrape marks (a bookcase dragged over marble), only readable under a torch.
+let SCRAPE = null;
+function scrapeTex() {
+  if (SCRAPE) return SCRAPE;
+  const R = mulberry(77);
+  SCRAPE = canvasTex(512, 128, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    for (const y0 of [34, 94]) for (let i = 0; i < 26; i++) {
+      const y = y0 + (R() - 0.5) * 18;
+      g.strokeStyle = `rgba(255,250,240,${0.12 + R() * 0.3})`; g.lineWidth = 0.6 + R() * 1.6;
+      g.beginPath(); g.moveTo(R() * 40, y); g.lineTo(w - R() * 60, y + (R() - 0.5) * 6); g.stroke();
+    }
+  });
+  SCRAPE.userData.shared = true;
+  return SCRAPE;
+}
+// Pleated velvet drape (2.5 x 3.35 m, top edge at y = 0, front = +z): deeper folds toward the hem.
+const curtainG = () => simple('curtain', () => {
+  const g = new THREE.PlaneGeometry(2.5, 3.35, 60, 8).translate(0, -3.35 / 2, 0);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), k = 0.6 + 0.4 * (-y / 3.35);
+    p.setZ(i, (0.055 * Math.sin(x * 15.1) + 0.02 * Math.sin(x * 37 + 1.3)) * k);
+  }
+  g.computeVertexNormals();
+  return g;
+});
+// Shrouded statue: a dust sheet over a figure (lathe with cloth folds).
+const sheetG = () => simple('sheet', () => ridge(lathe([[0.56, 0], [0.52, 0.12], [0.47, 0.6], [0.43, 1.25], [0.38, 1.62], [0.29, 1.9], [0.16, 2.08], [0, 2.14]], { alongZ: false, segments: 36, samples: 18 }), 9, 0.035));
+// Fluted travertine column: moulded base, ridged shaft with entasis, echinus capital.
+const colBaseG = () => simple('colBase', () => lathe([[0.42, 0], [0.42, 0.09], [0.37, 0.15], [0.39, 0.22], [0.32, 0.32], [0, 0.32]], { alongZ: false, segments: 32, samples: 10 }));
+const colShaftG = () => simple('colShaft', () => ridge(lathe([[0.3, 0], [0.295, (COL_H - 0.98) * 0.4], [0.268, COL_H - 0.98], [0, COL_H - 0.98]], { alongZ: false, segments: 40, samples: 16 }), 18, 0.02));
+const colCapG = () => simple('colCap', () => lathe([[0.29, 0], [0.31, 0.06], [0.27, 0.1], [0.29, 0.16], [0.4, 0.36], [0, 0.36]], { alongZ: false, segments: 32, samples: 10 }));
+// Bookcase (2.1 x 2.95 x 0.42, front = local +z, back on z = 0): walnut carcass, five shelves of books
+// in five bindings; a random arrangement per case so no two are alike.
+const BOOK_COLS = [0x4a1410, 0x1d3a2a, 0x1a2440, 0x6a5232, 0x151210];
+function bookcase(R) {
+  const g = new THREE.Group(), wood = M.wood(), dark = M.paint(0x1b130d, 0.6, 0.05), mats = BOOK_COLS.map((c) => M.paint(c, 0.72, 0.04));
+  const W2 = 2.1, Hb = 2.95, Db = 0.42;
+  g.add(part(UNIT.box, dark, 0, Hb / 2, 0.02, W2, Hb, 0.04));
+  for (const sx of [-1, 1]) g.add(part(UNIT.box, wood, sx * (W2 / 2 - 0.03), Hb / 2, Db / 2, 0.06, Hb, Db));
+  g.add(part(UNIT.box, wood, 0, Hb - 0.04, Db / 2 + 0.01, W2 + 0.06, 0.08, Db + 0.04));
+  g.add(part(UNIT.box, wood, 0, Hb + 0.03, Db / 2 + 0.03, W2 + 0.14, 0.06, Db + 0.08));
+  g.add(part(UNIT.box, dark, 0, 0.06, Db / 2, W2, 0.12, Db));
+  const shelves = [0.12, 0.66, 1.2, 1.74, 2.28];
+  for (const y of shelves) {
+    g.add(part(UNIT.box, wood, 0, y + 0.015, Db / 2, W2 - 0.12, 0.03, Db - 0.02));
+    let x = -W2 / 2 + 0.08;
+    while (x < W2 / 2 - 0.12) {
+      if (R() < 0.06) { x += 0.08 + R() * 0.12; continue; }
+      const bw = 0.03 + R() * 0.045, bh = 0.24 + R() * 0.2, bd = 0.22 + R() * 0.1;
+      const b = part(UNIT.box, mats[Math.floor(R() * mats.length)], x + bw / 2, y + 0.03 + bh / 2, 0.04 + bd / 2, bw, bh, bd);
+      if (R() < 0.05) { b.rotation.z = 0.25; b.position.y -= 0.02; }
+      g.add(b);
+      x += bw + 0.002;
+    }
+  }
+  return g;
+}
+// Three-panel folding screen (2.4 m tall, front = local +z): lacquered frames, dark green velvet.
+function foldingScreen() {
+  const g = new THREE.Group(), lac = M.paint(0x24170e, 0.42, 0.08), cloth = M.velvet(0x1c2a22), brass = M.brass();
+  const pw = 0.82, ph = 2.35;
+  [-1, 0, 1].forEach((i) => {
+    const p = new THREE.Group();
+    p.position.set(i * pw * 0.93, 0, i === 0 ? 0.12 : -0.08);
+    p.rotation.y = i * 0.42;
+    p.add(part(UNIT.box, lac, 0, ph / 2 + 0.05, 0, pw, ph, 0.035));
+    p.add(part(UNIT.box, cloth, 0, ph / 2 + 0.12, 0.02, pw - 0.12, ph - 0.3, 0.01));
+    for (const sy of [0.5, ph - 0.25]) p.add(part(UNIT.box, brass, 0, sy, 0.026, pw - 0.1, 0.012, 0.006));
+    for (const sx of [-1, 1]) p.add(part(UNIT.box, lac, sx * (pw / 2 - 0.03), 0.04, 0, 0.06, 0.08, 0.06));
+    g.add(p);
+  });
+  return g;
+}
+
 // ---------- Shared builders (sections + arena) ----------
 // Stone door surround on a wall face zf (dir = into the room): jambs on plinth blocks, frieze, cornice.
 function architrave(a, zf, dir, y0) {
@@ -247,9 +401,9 @@ function architrave(a, zf, dir, y0) {
   addMesh(a, G.corniceTop, M.gilt(), 0, y0 + DOOR_H + 0.62, d(0.14), NC);
 }
 // Wall finish along a straight wall face. (cx, cz): centre of the face, L: its length, (nx, nz): inward
-// normal, y0: floor, y1: ceiling. low = wainscot + chair rail + skirting; top = crown + gilt lip + LED cove
-// (+ the additive ceiling wash).
-function wallRun(a, cx, cz, L, nx, nz, y0, y1, { low = true, top = true, wash = true } = {}) {
+// normal, y0: floor, y1: ceiling. low = wainscot + chair rail + skirting; top = crown + gilt lip (+ LED cove
+// and the additive ceiling wash unless cove = false: the dim aisles and the dark stores have no lighting).
+function wallRun(a, cx, cz, L, nx, nz, y0, y1, { low = true, top = true, wash = true, cove = true } = {}) {
   if (L < 0.12) return;
   const ry = Math.atan2(-nz, nx);
   const put = (g, m, off, y, opts = NC) => { const o = addMesh(a, g, m, cx + nx * off, y, cz + nz * off, opts); o.rotation.y = ry; return o; };
@@ -261,8 +415,8 @@ function wallRun(a, cx, cz, L, nx, nz, y0, y1, { low = true, top = true, wash = 
   if (top) {
     put(TRIM.crown(L), M.cofferWood(), 0.06, y1 - 0.45);
     put(TRIM.lip(L), M.gilt(), 0.12, y1 - 0.63);
-    put(TRIM.cove(L), M.cove(), 0.1, y1 - 0.285);
-    if (wash) put(TRIM.wash(L), M.coveWash(), 0.75, y1 - 0.012, { cast: false, receive: false });
+    if (cove) put(TRIM.cove(L), M.cove(), 0.1, y1 - 0.285);
+    if (cove && wash) put(TRIM.wash(L), M.coveWash(), 0.75, y1 - 0.012, { cast: false, receive: false });
   }
 }
 // Travertine pilaster against a wall face at x = wx (inward normal sx = +-1), at z.
@@ -521,90 +675,151 @@ class Room {
     this.lamps = [];
     this.pcs = [];
     this.ownMats = [];
+    this.hidden = [];                    // the four hidden rooms { k, s, row, name, box, centre, found, secret }
+    this.secrets = [];                   // their real entrances
+    this.zones = [];                     // ambient occlusion volumes (dark aisles, bays, alcoves)
     this.keyState = 'hidden';            // hidden | rising | shown | taken
     this.keyT = 0;
+    this.rng = mulberry(index * 7919 + 31);
     this._build();
   }
 
   own(m) { this.ownMats.push(m); return m; }
   Z(d) { return this.z0 - d; }
+  // Collider from section coordinates (any order).
+  bx(x0, x1, d0, d1, extra = {}) { return box(Math.min(x0, x1), Math.max(x0, x1), this.Z(Math.max(d0, d1)), this.Z(Math.min(d0, d1)), extra); }
 
   _build() {
-    const G = geo(), grp = this.group, Z = (d) => this.Z(d), z0 = this.z0, z1 = this.z1;
+    const grp = this.group, Z = (d) => this.Z(d), z0 = this.z0, z1 = this.z1;
     const a = this.arch = new THREE.Group();
-    const wallM = M.damask(), stone = M.travertine(), accent = this.def.accent;
+    const wallM = M.damask(), stone = M.travertine();
+    this._plan();
     // ---- floors, ceilings ----
-    addMesh(a, floorG(W, MZ), M.marbleFloor(), 0, 0, Z(MZ / 2), NC);
-    addMesh(a, floorG(W, D - MZ), M.marbleFloor(), 0, UP, Z((MZ + D) / 2), NC);
-    addMesh(a, ceilG(W, D), M.ceiling(), 0, H, this.zc, NC);
-    for (const [r0, r1] of ROWS) for (const s of [-1, 1]) addMesh(a, ceilG(W / 2 - SX0, r1 - r0, 3), M.ceiling(), s * SXC, HS, Z((r0 + r1) / 2), NC);
-    if (!this.first) stairs(a, z0, W);
-    // ---- outer walls ----
-    for (const s of [-1, 1]) addMesh(a, boxG(WALL, H, D), wallM, s * (W / 2 + HALF), H / 2, this.zc, NC);
-    this.colliders.push(box(-W / 2 - WALL, -W / 2, z1, z0, { wall: true }), box(W / 2, W / 2 + WALL, z1, z0, { wall: true }));
-    // ---- near wall (doorway at the landing level) + shutter; far wall (doorway on the upper floor) ----
-    const segW = (W - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
+    addMesh(a, floorG(MW, ST), M.marbleFloor(), 0, 0, Z(ST / 2), NC);
+    addMesh(a, floorG(W, MZ - ST), M.marbleFloor(), 0, 0, Z((ST + MZ) / 2), NC);
+    addMesh(a, floorG(MW, D - MZ), M.marbleFloor(), 0, UP, Z((MZ + D) / 2), NC);
+    addMesh(a, ceilG(MW, ST), M.ceiling(), 0, H, Z(ST / 2), NC);
+    addMesh(a, ceilG(CW, MZ - ST), M.ceiling(), 0, H, Z((ST + MZ) / 2), NC);
+    addMesh(a, ceilG(MW, D - MZ), M.ceiling(), 0, H, Z((MZ + D) / 2), NC);
+    const aw = GX - AIS;
+    for (const s of [-1, 1]) {
+      addMesh(a, ceilG(aw, MZ - ST, 3), M.ceiling(), s * (AIS + aw / 2), HG, Z((ST + MZ) / 2), NC);
+      addMesh(a, ceilG(OX - GX, TR[1] - TR[0] - WALL, 3), M.ceiling(), s * (GX + OX) / 2, HG, Z(CROSS_D), NC);
+      for (const [r0, r1] of [FRONT, BACK, [AL + HALF, MZ]]) addMesh(a, ceilG(OX - RX0, r1 - r0, 3), M.ceiling(), s * (RX0 + OX) / 2, HS, Z((r0 + r1) / 2), NC);
+    }
+    if (!this.first) stairs(a, z0, MW);
+    // ---- stair hall + upper floor side walls; near / far walls with their doorways ----
+    for (const s of [-1, 1]) for (const [d0, d1] of [[0, ST], [MZ, D]]) {
+      addMesh(a, boxG(WALL, H, d1 - d0), wallM, s * (GX + HALF), H / 2, Z((d0 + d1) / 2), NC);
+      this.colliders.push(this.bx(s * GX, s * (GX + WALL), d0, d1, { wall: true }));
+    }
+    const segW = (MW - DOOR_W) / 2, segX = DOOR_W / 2 + segW / 2;
     for (const [zf, y0] of [[z0 - HALF / 2, this.base], [z1 + HALF / 2, UP]]) {
       for (const s of [-1, 1]) addMesh(a, boxG(segW, H, HALF), wallM, s * segX, H / 2, zf, NC);
       addMesh(a, boxG(DOOR_W, H - y0 - DOOR_H, HALF), wallM, 0, (y0 + DOOR_H + H) / 2, zf, NC);
     }
-    this.colliders.push(box(-W / 2, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z0 - HALF, z0 + HALF, { wall: true }));
-    this.colliders.push(box(-W / 2, -DOOR_W / 2, z1 - HALF, z1 + HALF, { wall: true }), box(DOOR_W / 2, W / 2, z1 - HALF, z1 + HALF, { wall: true }));
+    this.colliders.push(box(-GX, -DOOR_W / 2, z0 - HALF, z0 + HALF, { wall: true }), box(DOOR_W / 2, GX, z0 - HALF, z0 + HALF, { wall: true }));
+    this.colliders.push(box(-GX, -DOOR_W / 2, z1 - HALF, z1 + HALF, { wall: true }), box(DOOR_W / 2, GX, z1 - HALF, z1 + HALF, { wall: true }));
     this._buildShutter(z0 - HALF / 2, this.base);
-    // ---- stair hall end walls (the corridor starts at d = ST) ----
-    const ew = W / 2 - CX;
-    for (const s of [-1, 1]) addMesh(a, boxG(ew, H, WALL), wallM, s * (CX + ew / 2), H / 2, Z(ST + HALF), NC);
-    for (const s of [-1, 1]) this.colliders.push(s < 0 ? box(-W / 2, -CX, Z(ST + WALL), Z(ST), { wall: true }) : box(CX, W / 2, Z(ST + WALL), Z(ST), { wall: true }));
-    // ---- corridor walls with the four side-room doorways ----
-    const gaps = [ST, ROWC[0] - DW2 / 2, ROWC[0] + DW2 / 2, ROWC[1] - DW2 / 2, ROWC[1] + DW2 / 2, MZ];
-    for (const s of [-1, 1]) {
-      const wx = s * (CX + HALF);
-      for (let k = 0; k < gaps.length; k += 2) {
-        const d0 = gaps[k], d1 = gaps[k + 1], L = d1 - d0;
-        addMesh(a, boxG(WALL, H, L), wallM, wx, H / 2, Z((d0 + d1) / 2), NC);
-        this.colliders.push(box(Math.min(s * CX, s * SX0), Math.max(s * CX, s * SX0), Z(d1), Z(d0), { wall: true }));
-      }
-      for (const dc of ROWC) addMesh(a, boxG(WALL, H - DH2, DW2), wallM, wx, (DH2 + H) / 2, Z(dc), NC);
-    }
-    // ---- side-room partitions ----
-    for (const s of [-1, 1]) {
-      addMesh(a, boxG(W / 2 - SX0, HS, WALL), wallM, s * SXC, HS / 2, Z(ROWS[0][1] + HALF), NC);
-      this.colliders.push(box(s < 0 ? -W / 2 : SX0, s < 0 ? -SX0 : W / 2, Z(ROWS[1][0]), Z(ROWS[0][1]), { wall: true }));
-    }
-    // ---- upper floor: front wall (stone), side walls above it, balustrade over the corridor ----
+    // ---- ground floor: walls with the secret doorways cut, colonnades, clerestory ----
+    this._groundFloor(a);
+    // ---- upper floor: stone front wall over the nave, walls beside it, balustrade ----
     addMesh(a, boxG(CW, UP, WALL, 2), stone, 0, UP / 2, Z(MZ + HALF), NC);
-    for (const s of [-1, 1]) addMesh(a, boxG(ew, H, WALL), wallM, s * (CX + ew / 2), H / 2, Z(MZ + HALF), NC);
-    this.colliders.push(box(-W / 2, W / 2, Z(MZF), Z(MZ), { wall: true }));
+    const mw = OX + WALL - CX;
+    for (const s of [-1, 1]) addMesh(a, boxG(mw, H, WALL), wallM, s * (CX + mw / 2), H / 2, Z(MZ + HALF), NC);
+    this.colliders.push(box(-OX - WALL, OX + WALL, Z(MZF), Z(MZ), { wall: true }));
     this._balustrade(a, Z(MZ + WALL + 0.1));
-    // ---- luxury finishes ----
     this._finishes(a);
-    // ---- coffered nave ceiling ----
-    const crown = M.cofferWood(), gold = M.gilt();
-    for (const d of [1.6, 4.8, ST + 0.1, ROWC[0], ROWS[0][1] + HALF, ROWC[1], MZ + 3.1, D - 0.5]) {
-      const full = d < ST + 0.5 || d > MZ + 1;
-      addMesh(a, boxG(full ? W : CW, 0.42, 0.36, 3), crown, 0, H - 0.21, Z(d), NC);
-      addMesh(a, boxG(full ? W : CW, 0.025, 0.3, 3), gold, 0, H - 0.4325, Z(d), NC);
-    }
-    for (const x of [-1.3, 1.3]) {
-      addMesh(a, boxG(0.36, 0.42, D, 3), crown, x, H - 0.21, this.zc, NC);
-      addMesh(a, boxG(0.3, 0.025, D, 3), gold, x, H - 0.4325, this.zc, NC);
-    }
+    this._coffers(a);
+    this._zones();
     // ---- content ----
     this._buildDoor();
     this._buildSign();
     this._buildTerminal();
+    this._buildHiddenRooms();
     this.def.exhibits.forEach((ex, i) => this._buildExhibit(ex, i));
     if (this.def.exhibits.length < 3) this._buildReadingRoom(...SLOTS[2]);
     this._buildPlates();
-    this._buildDoorSigns();
     this._buildPCRoom();
     buildPC(this, -4.6, UP, z1 + 0.62, 0, 'up');
     this._buildKey();
+    this._buildEntrances(a);
+    this._buildNave(a);
+    this._buildStores(a);
     this._buildAnchor();
     this._buildCameras(a);
-    if (this.first) { this.serviceDoor = buildServiceDoor(this, -W / 2, this.Z(3.6)); this._buildToolCase(); }
+    if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); }
     grp.add(bakeStatic(a));
     this.arch = null;
+  }
+
+  // Which candidate spot hides each room's entrance, and what disguises it (fixed per section).
+  // Section 0 shows every disguise once; later sections draw them at random.
+  _plan() {
+    const R = this.rng;
+    const FIRST = [[0, 'curtain'], [1, 'painting'], [0, 'screen'], [3, 'shelf']];
+    this.plan = ROOM_SIDES.map(([s, row], k) => {
+      const cands = CANDS[row];
+      let ci, type;
+      if (this.first) [ci, type] = FIRST[k];
+      else { ci = Math.floor(R() * cands.length); type = cands[ci].w === 'g' ? (R() < 0.5 ? 'curtain' : 'painting') : (R() < 0.5 ? 'shelf' : 'screen'); }
+      return { k, s, row, cand: cands[ci], type };
+    });
+  }
+  planOf(s, row) { return this.plan.find((p) => p.s === s && p.row === row); }
+
+  _groundFloor(a) {
+    const wallM = M.damask(), stone = M.travertine();
+    // Solid block from section coordinates; walls below 1.8 m also collide.
+    const blk = (x0, x1, d0, d1, y0, y1, mat = wallM, collide = true) => {
+      const w = Math.abs(x1 - x0), l = Math.abs(d1 - d0);
+      if (w < 0.01 || l < 0.01 || y1 - y0 < 0.01) return;
+      addMesh(a, boxG(w, y1 - y0, l), mat, (x0 + x1) / 2, (y0 + y1) / 2, this.Z((d0 + d1) / 2), NC);
+      if (collide && y0 < 1.8) this.colliders.push(this.bx(x0, x1, d0, d1, { wall: true }));
+    };
+    // Wall along d (x in [xa, xb]) / along x (d in [da, db]) with doorways [p0, p1, top] cut out.
+    const wallD = (xa, xb, d0, d1, h, gaps = []) => {
+      let d = d0;
+      for (const [g0, g1, top] of [...gaps].sort((p, q) => p[0] - q[0])) { blk(xa, xb, d, g0, 0, h); blk(xa, xb, g0, g1, top, h, wallM, false); d = g1; }
+      blk(xa, xb, d, d1, 0, h);
+    };
+    const wallX = (da, db, xa, xb, h, gaps = []) => {
+      let x = Math.min(xa, xb);
+      for (const [g0, g1, top] of gaps.map(([p, q, t]) => [Math.min(p, q), Math.max(p, q), t]).sort((p, q) => p[0] - q[0])) { blk(x, g0, da, db, 0, h); blk(g0, g1, da, db, top, h, wallM, false); x = g1; }
+      blk(x, Math.max(xa, xb), da, db, 0, h);
+    };
+    this.gaps = { g: { [-1]: [], 1: [] }, x: {} };
+    for (const s of [-1, 1]) {
+      const A = this.planOf(s, 0), C = this.planOf(s, 1);
+      const top = (p) => (p.type === 'screen' ? DH_LOW : DH2);
+      const gD = (p) => (p.cand.w === 'g' ? [[p.cand.d - DW2 / 2, p.cand.d + DW2 / 2, top(p)]] : []);
+      const gX = (p, w) => (p.cand.w === w ? [[s * (RXC - DW2 / 2), s * (RXC + DW2 / 2), top(p)]] : []);
+      this.gaps.g[s] = [...gD(A), ...gD(C)];
+      this.gaps.x[`bF${s}`] = gX(A, 'bF'); this.gaps.x[`bB${s}`] = gX(C, 'bB'); this.gaps.x[`aF${s}`] = gX(C, 'aF');
+      // Stair-hall end wall, from the colonnade out to the outer wall.
+      blk(s * CX, s * (OX + WALL), ST, ST + WALL, 0, H);
+      // Aisle outer walls: rooms A/B, open across the transept, rooms C/D + the alcove door.
+      wallD(s * GX, s * (GX + WALL), ST + WALL, TR[0] + HALF, HG, gD(A));
+      wallD(s * GX, s * (GX + WALL), TR[1] - HALF, MZ, HG, [...gD(C), [ALC_DOOR[0], ALC_DOOR[1], 3.0]]);
+      // Outer wall; transept bay walls and the alcove front wall (aisle wall to outer wall).
+      blk(s * OX, s * (OX + WALL), ST + WALL, MZ, 0, HG);
+      wallX(TR[0] - HALF, TR[0] + HALF, s * RX0, s * (OX + WALL), HG, gX(A, 'bF'));
+      wallX(TR[1] - HALF, TR[1] + HALF, s * RX0, s * (OX + WALL), HG, gX(C, 'bB'));
+      wallX(AL - HALF, AL + HALF, s * RX0, s * (OX + WALL), HG, gX(C, 'aF'));
+      // Clerestory over the colonnade, its architrave, the fluted columns.
+      addMesh(a, boxG(WALL, H - HG, MZ - ST), wallM, s * CX, (HG + H) / 2, this.Z((ST + MZ) / 2), NC);
+      addMesh(a, boxG(0.64, 0.62, MZ - ST, 2), stone, s * CX, HG - 0.31, this.Z((ST + MZ) / 2), NC);
+      for (const d of COL_D) this._column(a, s * CX, d);
+    }
+  }
+  _column(a, x, d) {
+    const z = this.Z(d), tr = M.travertine();
+    addMesh(a, boxG(0.86, 0.2, 0.86, 1), tr, x, 0.1, z);
+    addMesh(a, colBaseG(), tr, x, 0.2, z);
+    addMesh(a, colShaftG(), tr, x, 0.52, z);
+    addMesh(a, colCapG(), tr, x, COL_H - 0.46, z);
+    addMesh(a, boxG(0.84, 0.1, 0.84, 1), tr, x, COL_H - 0.05, z);
+    this.colliders.push(box(x - 0.43, x + 0.43, z - 0.43, z + 0.43));
   }
 
   _balustrade(a, z) {
@@ -616,47 +831,103 @@ class Room {
     for (let k = 0; k < n; k++) addMesh(a, G.baluster, tr, -CW / 2 + 0.13 + k * (CW - 0.26) / (n - 1), UP + 0.12, z);
   }
 
+  // Dado, crown, gilt lip and LED cove on every visible face. Lit spaces get the cove (and the nave its
+  // ceiling wash); the dim aisles keep crown + gilt only; bays and alcoves have no light at all.
   _finishes(a) {
     const Z = (d) => this.Z(d), y0 = this.base;
+    // face along d at x = c (normal n = +-1 in x) or along x at d = c (n = +1: deeper); gaps break the dado.
+    const face = (along, c, p0, p1, n, y1, gaps = [], o = {}) => {
+      const lo = Math.min(p0, p1), hi = Math.max(p0, p1);
+      const run = (q0, q1, opts) => {
+        if (q1 - q0 < 0.15) return;
+        const m = (q0 + q1) / 2;
+        if (along === 'd') wallRun(a, c, Z(m), q1 - q0, n, 0, 0, y1, opts);
+        else wallRun(a, m, Z(c), q1 - q0, 0, -n, 0, y1, opts);
+      };
+      let q = lo;
+      for (const [g0, g1] of gaps.map(([u, v]) => [Math.min(u, v), Math.max(u, v)]).filter(([u, v]) => v > lo && u < hi).sort((u, v) => u[0] - v[0])) { run(q, g0, { ...o, top: false }); q = g1; }
+      run(q, hi, { ...o, top: false });
+      if (o.top !== false) run(lo, hi, { ...o, low: false });
+    };
+    const LIT = { wash: false }, DIM = { cove: false }, DARK = { cove: false };
     // Stair hall: crown + cove on the side walls, dado on the near wall (at the landing level).
-    for (const s of [-1, 1]) wallRun(a, s * W / 2, Z(ST / 2), ST, -s, 0, 0, H, { low: this.first });
-    const segW = (W - DOOR_W) / 2;
+    for (const s of [-1, 1]) wallRun(a, s * GX, Z(ST / 2), ST, -s, 0, 0, H, { low: this.first });
+    const segW = (MW - DOOR_W) / 2;
     for (const s of [-1, 1]) wallRun(a, s * (DOOR_W / 2 + segW / 2), this.z0 - HALF, segW, 0, -1, y0, H, { top: false });
-    wallRun(a, 0, this.z0 - HALF, W, 0, -1, y0, H, { low: false });
+    wallRun(a, 0, this.z0 - HALF, MW, 0, -1, y0, H, { low: false });
     architrave(a, this.z0 - HALF, -1, y0);
-    // Stair hall end walls (face the stairs, toward +z).
-    for (const s of [-1, 1]) wallRun(a, s * (CX + (W / 2 - CX) / 2), Z(ST), W / 2 - CX, 0, 1, 0, H);
-    // Corridor: dado split around the doorways, crown + cove + wash along the full nave.
-    const gaps = [ST, ROWC[0] - DW2 / 2, ROWC[0] + DW2 / 2, ROWC[1] - DW2 / 2, ROWC[1] + DW2 / 2, MZ];
     for (const s of [-1, 1]) {
-      for (let k = 0; k < gaps.length; k += 2) wallRun(a, s * CX, Z((gaps[k] + gaps[k + 1]) / 2), gaps[k + 1] - gaps[k], -s, 0, 0, H, { top: false });
-      wallRun(a, s * CX, Z((ST + MZ) / 2), MZ - ST, -s, 0, 0, H, { low: false });
-      for (const d of [ST + 0.4, ROWS[0][1] + HALF, MZ - 0.4]) pilaster(a, this.colliders, s * CX, -s, Z(d));
-      // Side rooms: four walls each (dado, crown, LED cove; no wash under the low ceiling).
-      for (const [r0, r1] of ROWS) {
-        const L = r1 - r0, dc = (r0 + r1) / 2;
-        wallRun(a, s * W / 2, Z(dc), L, -s, 0, 0, HS, { wash: false });
-        wallRun(a, s * SXC, Z(r0), W / 2 - SX0, 0, -1, 0, HS, { wash: false });
-        wallRun(a, s * SXC, Z(r1), W / 2 - SX0, 0, 1, 0, HS, { wash: false });
-        const half = (L - DW2) / 2;
-        for (const sd of [-1, 1]) wallRun(a, s * SX0, Z(dc + sd * (DW2 / 2 + half / 2)), half, s, 0, 0, HS, { wash: false });
-        wallRun(a, s * SX0, Z(dc), L, s, 0, 0, HS, { low: false, wash: false });
-      }
+      const g = this.gaps.g[s], gx = (w) => this.gaps.x[`${w}${s}`];
+      // Stair hall end walls (facing the stairs) and the nave clerestory (the nave's cove + wash).
+      wallRun(a, s * (CX + (GX - CX) / 2), Z(ST), GX - CX, 0, 1, 0, H);
+      wallRun(a, s * (CX - HALF), Z((ST + MZ) / 2), MZ - ST, -s, 0, HG, H, { low: false });
+      // Aisle: outer wall (curtains / paintings hang here), stair-hall end, mezzanine end.
+      face('d', s * GX, ST + WALL, TR[0] + HALF, -s, HG, g, DIM);
+      face('d', s * GX, TR[1] - HALF, MZ, -s, HG, [...g, ALC_DOOR], DIM);
+      face('x', ST + WALL, s * AIS, s * GX, 1, HG, [], DIM);
+      face('x', MZ, s * AIS, s * GX, -1, HG, [], DIM);
+      // Hidden rooms A / C: aisle side, outer wall, near and far walls (a cut doorway breaks the dado).
+      face('d', s * RX0, FRONT[0], FRONT[1], s, HS, g, LIT);
+      face('d', s * RX0, BACK[0], BACK[1], s, HS, g, LIT);
+      face('d', s * OX, FRONT[0], FRONT[1], -s, HS, [], LIT);
+      face('d', s * OX, BACK[0], BACK[1], -s, HS, [], LIT);
+      face('x', FRONT[0], s * RX0, s * OX, 1, HS, [], LIT);
+      face('x', FRONT[1], s * RX0, s * OX, -1, HS, gx('bF'), LIT);
+      face('x', BACK[0], s * RX0, s * OX, 1, HS, gx('bB'), LIT);
+      face('x', BACK[1], s * RX0, s * OX, -1, HS, gx('aF'), LIT);
+      // Transept bay (unlit): its two walls and the outer wall.
+      face('x', TR[0] + HALF, s * RX0, s * OX, 1, HG, gx('bF'), DARK);
+      face('x', TR[1] - HALF, s * RX0, s * OX, -1, HG, gx('bB'), DARK);
+      face('d', s * OX, TR[0] + HALF, TR[1] - HALF, -s, HG, [], DARK);
+      // Storage alcove (pitch dark).
+      face('d', s * RX0, AL + HALF, MZ, s, HS, [ALC_DOOR], DARK);
+      face('d', s * OX, AL + HALF, MZ, -s, HS, [], DARK);
+      face('x', AL + HALF, s * RX0, s * OX, 1, HS, gx('aF'), DARK);
+      face('x', MZ, s * RX0, s * OX, -1, HS, [], DARK);
       // Upper floor walls.
-      wallRun(a, s * W / 2, Z((MZ + WALL + D) / 2), D - MZ - WALL, -s, 0, UP, H);
-      wallRun(a, s * (CX + (W / 2 - CX) / 2), Z(MZ + WALL), W / 2 - CX, 0, -1, UP, H);
+      wallRun(a, s * GX, Z((MZ + WALL + D) / 2), D - MZ - WALL, -s, 0, UP, H);
+      wallRun(a, s * (CX + (GX - CX) / 2), Z(MZ + WALL), GX - CX, 0, -1, UP, H);
       wallRun(a, s * (DOOR_W / 2 + segW / 2), this.z1 + HALF, segW, 0, 1, UP, H, { top: false });
     }
-    wallRun(a, 0, this.z1 + HALF, W, 0, 1, UP, H, { low: false });
+    wallRun(a, 0, this.z1 + HALF, MW, 0, 1, UP, H, { low: false });
     architrave(a, this.z1 + HALF, 1, UP);
     // Brass handrails along the stair walls.
     if (!this.first) {
       const len = Math.hypot(UP, ST - LAND), ang = Math.atan2(UP, ST - LAND);
       const railG = simple('stairRail', () => new THREE.CylinderGeometry(0.03, 0.03, len, 12).rotateX(Math.PI / 2));
       for (const s of [-1, 1]) {
-        const r = addMesh(a, railG, M.brass(), s * (W / 2 - 0.09), UP / 2 + 0.92, Z((LAND + ST) / 2), NC);
+        const r = addMesh(a, railG, M.brass(), s * (GX - 0.09), UP / 2 + 0.92, Z((LAND + ST) / 2), NC);
         r.rotation.x = -ang;
       }
+    }
+  }
+
+  // Coffered nave, stair hall and upper floor; timber beams across the aisles over every column.
+  _coffers(a) {
+    const crown = M.cofferWood(), gold = M.gilt(), Z = (d) => this.Z(d);
+    const beam = (w, x, d) => {
+      addMesh(a, boxG(w, 0.42, 0.36, 3), crown, x, H - 0.21, Z(d), NC);
+      addMesh(a, boxG(w, 0.025, 0.3, 3), gold, x, H - 0.4325, Z(d), NC);
+    };
+    for (const d of [1.6, 4.8, MZ + 3.1, D - 0.5]) beam(MW, 0, d);
+    for (const d of [ST + 0.2, ...COL_D, MZ - 0.2]) beam(CW - WALL, 0, d);
+    for (const x of [-1.6, 1.6]) for (const [d0, d1] of [[0, ST], [ST, MZ], [MZ, D]]) {
+      addMesh(a, boxG(0.36, 0.42, d1 - d0, 3), crown, x, H - 0.21, Z((d0 + d1) / 2), NC);
+      addMesh(a, boxG(0.3, 0.025, d1 - d0, 3), gold, x, H - 0.4325, Z((d0 + d1) / 2), NC);
+    }
+    const aw = GX - AIS;
+    for (const s of [-1, 1]) for (const d of COL_D) addMesh(a, boxG(aw, 0.22, 0.26, 2), crown, s * (AIS + aw / 2), HG - 0.11, Z(d), NC);
+  }
+
+  // Ambient occlusion volumes (world xz): the aisles fade into shadow toward their outer walls, the
+  // transept bays fall dark a couple of metres past the aisle, the storage alcoves are pitch black.
+  _zones() {
+    const Z = (d) => this.Z(d), zs = this.zones;
+    for (const s of [-1, 1]) {
+      const fx = (inner, outer) => (s > 0 ? [inner, outer] : [outer, inner]);
+      zs.push({ x0: s * AIS, x1: s * (GX + HALF), z0: Z(MZ), z1: Z(ST + WALL), k: 0.6, f: [...fx(2.3, 0.05), 0.05, 0.05] });
+      zs.push({ x0: s * (GX - 1.1), x1: s * (OX + HALF), z0: Z(TR[1] - HALF), z1: Z(TR[0] + HALF), k: 0.9, f: [...fx(2.6, 0.05), 0.05, 0.05] });
+      zs.push({ x0: s * (GX + HALF), x1: s * (OX + HALF), z0: Z(MZ + HALF), z1: Z(AL), k: 0.93, f: [0.05, 0.05, 0.05, 0.05] });
     }
   }
 
@@ -685,20 +956,6 @@ class Room {
     const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.6, roughness: 0.6 }));
     mat.userData.ownTexture = tex;
     addMesh(this.group, geo().sign, mat, 0, 3.05, this.Z(MZ) + 0.02, NC);
-  }
-
-  // Small gilt-edged name boards over each side-room doorway (in the corridor).
-  _buildDoorSigns() {
-    const labels = [0, 1, 2].map((i) => this.def.exhibits[i] ? [this.def.exhibits[i].name, this.def.exhibits[i].group] : ['قاعة القراءة', 'شروحات المجموعات']);
-    labels.push(['حاسوب المعرض', 'قاعدة بيانات المكتشفات']);
-    [[-1, 0], [1, 0], [-1, 1], [1, 1]].forEach(([s, r], k) => {
-      const [t1, t2] = labels[k];
-      const tex = textTexture([{ text: t1, size: 64, weight: 900, color: '#f2ead6' }, { text: t2, size: 40, color: hex(this.def.accent) }], { w: 768, h: 190, border: '#b08d57', bg: 'rgba(6,8,8,0.92)' });
-      const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.45, roughness: 0.5 }));
-      mat.userData.ownTexture = tex;
-      const m = addMesh(this.group, geo().dsign, mat, s * (CX - 0.012), DH2 + 0.42, this.Z(ROWC[r]), NC);
-      m.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
-    });
   }
 
   _buildTerminal() {
@@ -752,8 +1009,23 @@ class Room {
     if (this.screenTex) this.screenTex.needsUpdate = true;
   }
 
-  // Exhibit side room: marble plinth + turntable specimen under its own ceiling lamp, explanation board
-  // on the outer wall (also clickable), name plaque angled toward the doorway.
+  // The four hidden rooms: interior boxes (to notice when you walk in) and the names he uses for them.
+  _buildHiddenRooms() {
+    const ex = this.def.exhibits;
+    this.hidden = this.plan.map((p) => {
+      const span = SPANS[p.row], s = p.s, xa = s * RX0, xb = s * OX;
+      const name = p.k < 3 ? (ex[p.k] ? `غرفة ${ex[p.k].name}` : 'قاعة القراءة') : 'غرفة الحاسوب';
+      return {
+        k: p.k, s, row: p.row, name, found: false, plan: p, secret: null,
+        box: { x0: Math.min(xa, xb), x1: Math.max(xa, xb), z0: this.Z(span[1]), z1: this.Z(span[0]) },
+        centre: V(s * RXC, 0, this.Z((span[0] + span[1]) / 2)),
+      };
+    });
+  }
+  roomAt(x, z) { return this.hidden.find((h) => x > h.box.x0 + 0.35 && x < h.box.x1 - 0.35 && z > h.box.z0 + 0.35 && z < h.box.z1 - 0.35) || null; }
+
+  // Exhibit room: marble plinth + turntable specimen under its own ceiling lamp, explanation board on the
+  // outer wall (also clickable), name plaque on the plinth.
   _buildExhibit(def, i) {
     const G = geo(), grp = this.group, accent = this.def.accent;
     const [x, d] = SLOTS[i], z = this.Z(d), s = Math.sign(x), face = -s;
@@ -795,10 +1067,10 @@ class Room {
     const btex = boardTexture(def, accent);
     const bm = this.own(new THREE.MeshStandardMaterial({ map: btex, emissive: 0xffffff, emissiveMap: btex, emissiveIntensity: 0.32, roughness: 0.6 }));
     bm.userData.ownTexture = btex;
-    const wx = s * W / 2;
-    const board = addMesh(grp, G.board, bm, wx - s * 0.035, 2.08, z, NC);
+    const wx = s * OX;
+    const board = addMesh(grp, G.board, bm, wx - s * 0.045, 2.08, z, NC);
     board.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
-    addMesh(this.arch, G.boardFrame, M.gilt(), wx - s * 0.02, 2.08, z, NC);
+    addMesh(this.arch, G.boardFrame, M.gilt(), wx - s * 0.01, 2.08, z, NC);   // gilt backing, 7 cm border
     addMesh(this.arch, G.picBar, M.brass(), wx - s * 0.2, 3.02, z, NC).scale.set(1, 1, 3.2);
     addMesh(this.arch, G.picGlow, M.cove(), wx - s * 0.2, 2.995, z, NC).scale.set(1, 1, 3.4);
     const bhit = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.7, 2.5), hitMat);
@@ -809,22 +1081,27 @@ class Room {
     this.exhibits.push(ex);
   }
 
-  // Two-exhibit sections: the third side room is a reading room (bench + group comparison poster).
+  // Two-exhibit sections: room C is a reading room (bench + group comparison poster).
   _buildReadingRoom(x, d) {
     const z = this.Z(d), s = Math.sign(x), a = this.arch;
     const tex = posterTexture();
     const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.25, roughness: 0.8 }));
     mat.userData.ownTexture = tex;
-    const p = addMesh(this.group, new THREE.PlaneGeometry(2.6, 1.62), mat, s * (W / 2 - 0.03), 2.1, z, NC);
+    const p = addMesh(this.group, new THREE.PlaneGeometry(2.6, 1.62), mat, s * (OX - 0.05), 2.1, z, NC);
     p.rotation.y = s < 0 ? Math.PI / 2 : -Math.PI / 2;
-    addMesh(a, geo().boardFrame, M.gilt(), s * (W / 2 - 0.015), 2.1, z, NC).scale.set(1, 1, 1.08);
+    addMesh(a, geo().boardFrame, M.gilt(), s * (OX - 0.01), 2.1, z, NC).scale.set(1, 1, 1.08);
     const wood = M.wood(), steel = M.metal(0x2a2e32, 0.4);
     addMesh(a, boxG(0.5, 0.06, 1.9, 1), wood, x, 0.46, z);
     for (const sz of [-0.8, 0.8]) addMesh(a, boxG(0.44, 0.43, 0.06, 1), steel, x, 0.215, z + sz);
     this.colliders.push(box(x - 0.3, x + 0.3, z - 1.0, z + 1.0));
+    const lampM = this.own(ownGlow(0xfff2d8, 2.6));
+    addMesh(a, geo().lampHouse, M.metal(0x111315, 0.5), x, HS - 0.18, z, NC);
+    addMesh(this.group, geo().lampDisc, lampM, x, HS - 0.32, z, NC);
+    this.lamps.push({ mat: lampM, base: 2.6, flicker: false });
   }
 
-  // Engraved plates (stippled dorsal views) in gilt frames, one per exhibit room on its near wall.
+  // Engraved plates (stippled dorsal views) in gilt frames, one per exhibit room on its near wall
+  // (toward the outer wall, clear of any doorway cut in that wall).
   _buildPlates() {
     const specs = this.exhibits.filter((e) => e.def.kind !== 'board' && e.spec.userData.size);
     if (!specs.length) return;
@@ -835,8 +1112,8 @@ class Room {
     const G = geo(), a = this.arch, gold = M.gilt(), brass = M.brass(), matM = M.paint(0x14201c, 0.85, 0.0), glowM = M.cove();
     const n = specs.length;
     specs.forEach((ex, k) => {
-      const [x, d] = SLOTS[ex.slot], row = ROWS[d < ROWS[1][0] ? 0 : 1];
-      const zf = this.Z(row[0]), yc = 2.2, wz = zf - 0.0;
+      const [sx0, d] = SLOTS[ex.slot], s = Math.sign(sx0), row = d < TR[0] ? FRONT : BACK;
+      const x = s * (OX - 1.1), wz = this.Z(row[0]), yc = 2.2;
       const g = new THREE.PlaneGeometry(0.88, 1.1);
       const uv = g.attributes.uv;
       for (let i = 0; i < uv.count; i++) uv.setX(i, (k + uv.getX(i)) / n);
@@ -844,7 +1121,7 @@ class Room {
       pl.rotation.y = Math.PI;
       const rot = (o) => { o.rotation.y = Math.PI / 2; return o; };
       rot(addMesh(a, G.plateMat, matM, x, yc, wz - 0.012, NC));
-      for (const sx of [-1, 1]) rot(addMesh(a, G.frV, gold, x + sx * 0.57, yc, wz - 0.03, NC));
+      for (const fx of [-1, 1]) rot(addMesh(a, G.frV, gold, x + fx * 0.57, yc, wz - 0.03, NC));
       for (const sy of [-1, 1]) rot(addMesh(a, G.frH, gold, x, yc + sy * 0.68, wz - 0.03, NC));
       rot(addMesh(a, G.picArm, brass, x, yc + 0.86, wz - 0.08, NC));
       rot(addMesh(a, G.picBar, brass, x, yc + 0.86, wz - 0.17, NC));
@@ -852,27 +1129,32 @@ class Room {
     });
   }
 
-  // Ground-floor PC room (R2): desk against the outer wall, classification poster above it.
+  // Room D: the ground-floor PC on a desk against the outer wall, classification poster beside it.
   _buildPCRoom() {
-    const z = this.Z(ROWC[1]);
-    buildPC(this, W / 2 - 0.62, 0, z, -Math.PI / 2, 'down');
+    const z = this.Z((BACK[0] + BACK[1]) / 2);
+    buildPC(this, OX - 0.62, 0, z, -Math.PI / 2, 'down');
     const tex = posterTexture();
     const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.22, roughness: 0.8 }));
     mat.userData.ownTexture = tex;
-    const p = addMesh(this.group, new THREE.PlaneGeometry(2.3, 1.44), mat, W / 2 - 0.03, 2.35, z + 1.6, NC);
+    const p = addMesh(this.group, new THREE.PlaneGeometry(2.3, 1.44), mat, OX - 0.05, 2.35, z + 1.6, NC);
     p.rotation.y = -Math.PI / 2;
-    addMesh(this.arch, geo().boardFrame, M.gilt(), W / 2 - 0.015, 2.35, z + 1.6, NC).scale.set(1, 0.9, 0.96);
+    addMesh(this.arch, geo().boardFrame, M.gilt(), OX - 0.01, 2.35, z + 1.6, NC).scale.set(1, 0.9, 0.96);
+    const lampM = this.own(ownGlow(0xfff2d8, 2.6));
+    addMesh(this.arch, geo().lampHouse, M.metal(0x111315, 0.5), RXC, HS - 0.18, z, NC);
+    addMesh(this.group, geo().lampDisc, lampM, RXC, HS - 0.32, z, NC);
+    this.lamps.push({ mat: lampM, base: 2.6, flicker: true });
   }
   updatePCs(n, total) { this.pcs.forEach((pc) => drawPC(pc, n, total)); }
 
-  // The key is hidden in a specimen cabinet in one of the four side rooms (a different one in every
+  // The key is hidden in a specimen cabinet in one of the four hidden rooms (a different one in every
   // section). Nothing gives it away until every explanation has been read: then the middle drawer
   // unlocks with a click and slides out, lit from inside, the brass key lying on a velvet tray.
   _buildKey() {
-    const slot = (this.index * 3 + 1) % 4, [s, row] = KEY_ROOMS[slot], [r0, r1] = ROWS[row];
-    const a = this.arch, grp = this.group, x = s * (W / 2 - 0.72), z = this.Z(r1 - 0.3);
-    this.keyRoomName = KEY_NAMES[slot];
-    this.keyRoomPos = V(s * SXC, 0, this.Z((r0 + r1) / 2));
+    const slot = (this.index * 3 + 1) % 4, room = this.hidden[slot], s = room.s, [r0, r1] = SPANS[room.row];
+    const a = this.arch, grp = this.group, x = s * (OX - 0.72), z = this.Z(r1 - 0.3);
+    this.keyRoom = room;
+    this.keyRoomName = room.name;
+    this.keyRoomPos = V(s * RXC, 0, this.Z((r0 + r1) / 2));
     this.keyPos = V(x, 0.95, z + 0.42);
     const wood = M.wood(), dark = M.paint(0x1b130d, 0.6, 0.05), brass = M.brass(), felt = M.paint(0x1d3326, 0.95, 0);
     // Carcass: plinth, body, cornice, the two fixed drawer fronts with brass pulls and label holders.
@@ -945,18 +1227,339 @@ class Room {
     return true;
   }
 
-  // CCTV: stair hall, corridor, the four side rooms and the upper floor (Professor Youssef watches).
-  _buildCameras(a) {
-    const Z = (d) => this.Z(d), y0 = this.first ? 3.7 : H - 1.7;
-    const mounts = [
-      { x: W / 2 - 0.6, y: y0, z: this.z0 - HALF - 0.36, yaw: Math.atan2(-0.45, -1), nx: 0, nz: -1, zone: { x0: -W / 2, x1: W / 2, z0: Z(ST), z1: this.z0 + 1 } },
-      { x: CX - 0.55, y: UP - 0.8, z: Z(MZ) + 0.36, yaw: Math.atan2(-0.3, 1), nx: 0, nz: 1, zone: { x0: -CX, x1: CX, z0: Z(MZ), z1: Z(ST) } },
-    ];
-    for (const [s, row] of KEY_ROOMS) {
-      const [r0, r1] = ROWS[row];
-      mounts.push({ x: s * (W / 2 - 0.36), y: HS - 0.5, z: Z(r1) + 0.55, yaw: Math.atan2(-s * 0.9, 1), nx: -s, nz: 0, zone: { x0: s < 0 ? -W / 2 : SX0, x1: s < 0 ? -SX0 : W / 2, z0: Z(r1), z1: Z(r0) } });
+  // ---------- Hidden entrances: the real one per room + identical decoys at every other spot ----------
+  _buildEntrances(a) {
+    const R = this.rng;
+    this.paintMat = this.own(new THREE.MeshStandardMaterial({ map: paintingAtlas(this.index * 131 + 7), roughness: 0.55, metalness: 0, emissive: 0xffffff, emissiveIntensity: 0.025 }));
+    this.paintMat.emissiveMap = this.paintMat.map;
+    this.paintMat.userData.ownTexture = this.paintMat.map;
+    this.leakMat = this.own(new THREE.MeshBasicMaterial({ map: M.lightPool().map, color: 0xffb06a, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+    this.scrapeMat = this.own(new THREE.MeshStandardMaterial({ map: scrapeTex(), color: 0xe8e0d2, roughness: 0.9, metalness: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+    this.paintCell = 0;
+    for (const s of [-1, 1]) for (const row of [0, 1]) {
+      const p = this.planOf(s, row);
+      for (const c of CANDS[row]) {
+        const real = p.cand === c;
+        if (c.w === 'g') this._aisleDressing(a, s, c.d, real ? p.type : (R() < 0.5 ? 'curtain' : 'painting'), real ? p : null);
+        else this._wallDressing(a, s, c.w, real ? p.type : (R() < 0.5 ? 'shelf' : 'screen'), real ? p : null);
+      }
     }
-    mounts.push({ x: -(W / 2 - 0.6), y: H - 1.7, z: this.z1 + HALF + 0.36, yaw: Math.atan2(0.45, 1), nx: 0, nz: 1, zone: { x0: -W / 2, x1: W / 2, z0: this.z1, z1: Z(MZ), y0: UP - 1 } });
+  }
+  // Register the real entrance of room p: blocker in the doorway, interaction box, hint data.
+  _secret(p, kind, o) {
+    const room = this.hidden[p.k], s = p.s, w = p.cand.w;
+    const side = s < 0 ? 'الأيسر' : 'الأيمن';
+    const place = w === 'g' ? `الرواق ${side}` : w === 'aF' ? `المخزن المظلم ${side}` : `الجناح العرضي ${side}`;
+    const sec = { kind, k: p.k, s, w, d: p.cand.d ?? WALL_D[w], room, place, open: false, t: 0, ph: Math.random() * 6, ...o };
+    if (sec.blocker) this.colliders.push(sec.blocker);
+    if (sec.hit) { sec.hit.userData.interact = { type: 'secret', room: this, secret: sec }; this.hits.push(sec.hit); }
+    room.secret = sec;
+    this.secrets.push(sec);
+    return sec;
+  }
+
+  // Aisle wall spot (centre d): a velvet curtain on a brass rod under a gilt pelmet, or a monumental
+  // painting in a deep gilt frame. Real entrances: the curtain hides a doorway and breathes in the draught
+  // (warm light seeps under its hem); the painting is a hinged door, a hair ajar, light under it.
+  _aisleDressing(a, s, d, type, p) {
+    const grp = this.group, z = this.Z(d), xf = s * GX, ry = -s * Math.PI / 2;
+    const real = !!p;
+    if (type === 'curtain') {
+      addMesh(a, boxG(0.16, 0.34, 2.9, 1), M.gilt(), xf - s * 0.08, DH2 + 0.72, z, NC);
+      addMesh(a, simple('rod', () => new THREE.CylinderGeometry(0.022, 0.022, 2.8, 10).rotateX(Math.PI / 2)), M.brass(), xf - s * 0.16, DH2 + 0.5, z, NC);
+      for (const e of [-1, 1]) addMesh(a, UNIT.sphere, M.brass(), xf - s * 0.16, DH2 + 0.5, z + e * 1.42, NC).scale.setScalar(0.045);
+      const hang = new THREE.Group();
+      hang.position.set(xf - s * 0.16, DH2 + 0.48, z);
+      hang.rotation.set(0, ry, 0, 'YXZ');
+      const pivot = new THREE.Group();
+      pivot.position.x = -1.25;
+      const cur = new THREE.Mesh(curtainG(), M.velvet());
+      cur.position.x = 1.25;
+      cur.castShadow = true; cur.receiveShadow = true;
+      cur.userData.sharedGeo = true;
+      pivot.add(cur); hang.add(pivot);
+      if (!real) { a.add(hang); return; }
+      grp.add(hang);
+      const leak = addMesh(grp, simple('leakG', () => new THREE.PlaneGeometry(2.3, 0.7).rotateX(-Math.PI / 2)), this.leakMat, xf - s * 0.32, 0.012, z, NC);
+      leak.rotation.y = ry;
+      const hit = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.9, 2.5), hitMat);
+      hit.position.set(xf - s * 0.3, 1.5, z);
+      grp.add(hit);
+      this._secret(p, 'curtain', { hang, pivot, leak, hit, look: V(xf, 1.3, z), blocker: this.bx(s * GX, s * (GX + WALL), d - DW2 / 2, d + DW2 / 2, { wall: true }) });
+      return;
+    }
+    // Painting: fixed outer frame on the wall; the canvas (+ backing) is the moving leaf.
+    const gold = M.gilt(), FW = 2.3, FH = 3.12, IW = DW2, IH = 2.82, y0 = 0.14;
+    const fr = (w, h, x, y) => addMesh(a, boxG(0.12, h, w, 1), gold, xf - s * 0.06, y, z + x, NC);
+    fr(FW, 0.16, 0, y0 + IH + 0.08); fr(FW, 0.16, 0, y0 - 0.06);
+    for (const e of [-1, 1]) fr(0.2, FH, e * (IW / 2 + 0.1), y0 + IH / 2);
+    addMesh(a, boxG(0.05, 0.12, 0.5, 1), M.brass(), xf - s * 0.13, y0 - 0.05, z, NC);
+    const cell = this.paintCell++ % PAINT_N;
+    const cg = new THREE.PlaneGeometry(IW, IH);
+    const uv = cg.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, (cell + uv.getX(i)) / PAINT_N);
+    const leafG = new THREE.Group();
+    const canvas = new THREE.Mesh(cg, this.paintMat);
+    canvas.rotation.y = ry;
+    const back = part(UNIT.box, M.wood(), s * 0.03, 0, 0, 0.05, IH, IW);
+    leafG.add(canvas, back);
+    if (!real) { leafG.position.set(xf - s * 0.005, y0 + IH / 2, z); a.add(leafG); return; }
+    // Hinge on the near jamb (aisle face); the leaf swings into the room.
+    const pivot = new THREE.Group();
+    pivot.position.set(xf - s * 0.005, y0 + IH / 2, this.Z(d - IW / 2));
+    leafG.position.set(0, 0, -IW / 2);
+    pivot.add(leafG);
+    pivot.rotation.y = -s * 0.035;
+    grp.add(pivot);
+    const leak = addMesh(grp, simple('leakG', () => new THREE.PlaneGeometry(2.3, 0.7).rotateX(-Math.PI / 2)), this.leakMat, xf - s * 0.32, 0.012, z, NC);
+    leak.rotation.y = ry;
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(0.5, 2.9, 2.4), hitMat);
+    hit.position.set(xf - s * 0.3, 1.5, z);
+    grp.add(hit);
+    this._secret(p, 'painting', { pivot, leak, hit, look: V(xf, 1.5, z), hingeD: d - IW / 2, blocker: this.bx(s * GX, s * (GX + WALL), d - DW2 / 2, d + DW2 / 2, { wall: true }) });
+  }
+
+  // Bay / alcove wall spot: a library bookcase or a three-panel folding screen against the wall. Real
+  // ones: the bookcase covers a doorway (scrape marks fan out on the marble, light seeps at its sides)
+  // and slides aside; the screen stands in front of a low open passage.
+  _wallDressing(a, s, w, type, p) {
+    const n = FACE_N[w], df = WALL_D[w] + n * HALF, x = s * RXC, grp = this.group, R = this.rng;
+    const ry = n > 0 ? Math.PI : 0;   // dressing front (local +z) faces the open side
+    if (type === 'shelf') {
+      const bc = bake(bookcase(R));
+      bc.position.set(x, 0, this.Z(df));
+      bc.rotation.y = ry;
+      const col = this.bx(x - 1.08, x + 1.08, df, df + n * 0.46);
+      this.colliders.push(col);
+      if (!p) { a.add(bc); return; }
+      grp.add(bc);
+      const scr = addMesh(grp, simple('scrapeG', () => new THREE.PlaneGeometry(2.6, 0.7).rotateX(-Math.PI / 2)), this.scrapeMat, x - s * 1.05, 0.006, this.Z(df + n * 0.3), NC);
+      const leaks = [-1, 1].map((e) => addMesh(grp, simple('leakV', () => new THREE.PlaneGeometry(0.05, 2.6)), this.leakMat, x + e * 1.09, 1.35, this.Z(df + n * 0.05), NC));
+      leaks.forEach((l) => { l.rotation.y = ry; });
+      const hit = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.7, 0.7), hitMat);
+      hit.position.set(0, 1.4, 0.35);
+      bc.add(hit);
+      this._secret(p, 'shelf', { node: bc, x0: x, collider: col, leaks, scrape: scr, hit, look: V(x, 1.4, this.Z(df)) });
+      return;
+    }
+    // Folding screen 1.3 m off the wall: room to slip behind it from either end.
+    const fs = foldingScreen();
+    fs.position.set(x, 0, this.Z(df + n * 1.3));
+    fs.rotation.y = ry;
+    a.add(fs);
+    this.colliders.push(this.bx(x - 1.25, x + 1.25, df + n * 1.1, df + n * 1.5));
+    if (!p) return;
+    // The real one: lamplight from the room behind spills out across the floor between screen and wall.
+    const leak = addMesh(this.group, simple('leakS', () => new THREE.PlaneGeometry(2.2, 1.0).rotateX(-Math.PI / 2)), this.leakMat, x, 0.012, this.Z(df + n * 0.55), NC);
+    leak.renderOrder = 3;
+    this._secret(p, 'screen', { leak, look: V(x, 1.2, this.Z(df)) });
+  }
+  openSecret(sec) {
+    if (!sec || sec.open || sec.kind === 'screen') return false;
+    sec.open = true; sec.t = 0;
+    const i = this.hits.indexOf(sec.hit);
+    if (i >= 0) this.hits.splice(i, 1);
+    return true;
+  }
+  _unblock(sec) {
+    if (!sec.blocker) return;
+    const i = this.colliders.indexOf(sec.blocker);
+    if (i >= 0) this.colliders.splice(i, 1);
+    sec.blocker = null;
+  }
+  _updateSecrets(dt, t) {
+    for (const sec of this.secrets) {
+      if (sec.kind === 'curtain') {
+        if (!sec.open) {
+          // The draught: a slow breathing sway, now and then a gust lifting the hem.
+          const gust = Math.max(0, Math.sin(t * 0.37 + sec.ph)) ** 6;
+          // (negative = the hem lifts out into the aisle, pushed by air from the room behind)
+          sec.hang.rotation.x = 0.016 * Math.sin(t * 1.6 + sec.ph) + 0.008 * Math.sin(t * 4.1 + sec.ph * 2) - 0.075 * gust;
+          sec.leak.material.opacity = 0.2 + 0.08 * Math.sin(t * 2.3 + sec.ph);
+        } else if (sec.t < 1) {
+          sec.t = Math.min(1, sec.t + dt / 0.9);
+          const k = easeOutCubic(sec.t);
+          sec.pivot.scale.set(1 - 0.8 * k, 1, 1 + 1.4 * k);
+          sec.hang.rotation.x *= 1 - k;
+          if (sec.t > 0.45) this._unblock(sec);
+        }
+      } else if (sec.kind === 'painting') {
+        if (sec.open && sec.t < 1) {
+          sec.t = Math.min(1, sec.t + dt / 1.4);
+          sec.pivot.rotation.y = -sec.s * (0.035 + 1.6 * easeOutCubic(sec.t));
+          if (sec.t > 0.35) this._unblock(sec);
+          if (sec.t >= 1) this.colliders.push(this.bx(sec.s * GX, sec.s * (GX + DW2 + 0.05), sec.hingeD - 0.06, sec.hingeD + 0.06));
+        }
+      } else if (sec.kind === 'shelf') {
+        if (!sec.open) sec.leaks.forEach((l, i) => { l.material.opacity = 0.18 + 0.06 * Math.sin(t * 1.9 + i); });
+        else if (sec.t < 1) {
+          sec.t = Math.min(1, sec.t + dt / 1.7);
+          const off = 2.05 * (sec.t < 0.5 ? 2 * sec.t * sec.t : 1 - (-2 * sec.t + 2) ** 2 / 2);
+          const x = sec.x0 - sec.s * off;
+          sec.node.position.x = x;
+          sec.collider.minX = x - 1.08; sec.collider.maxX = x + 1.08;
+          sec.leaks.forEach((l, i) => { l.position.x = x + (i ? 1 : -1) * 1.09; });
+        }
+      }
+    }
+  }
+
+  // ---------- The nave: bronze centrepiece at the crossing, red runners, chandeliers, benches, sconces ----------
+  _buildNave(a) {
+    const Z = (d) => this.Z(d), tr = M.travertine(), pz = Z(CROSS_D);
+    // A monumental bronze arthropod (a different animal in every section) on a stepped travertine plinth,
+    // lit by spot 6 from the clerestory.
+    addMesh(a, boxG(2.6, 0.14, 4.1, 2), tr, 0, 0.07, pz);
+    addMesh(a, boxG(2.3, 0.6, 3.8, 2), tr, 0, 0.44, pz);
+    addMesh(a, boxG(2.44, 0.07, 3.94, 2), tr, 0, 0.775, pz);
+    const raw = buildSpecimen(STATUES[this.index % STATUES.length], {}, 3.2);
+    raw.children.filter((m) => m.userData.hair).forEach((m) => { raw.remove(m); m.geometry.dispose(); });
+    raw.children.forEach((m) => { m.material = M.bronze(); m.castShadow = true; });
+    const fit = new THREE.Box3().setFromObject(raw);
+    const k = Math.min(2.1 / (fit.max.x - fit.min.x), 3.5 / (fit.max.z - fit.min.z), 1.7 / (fit.max.y - fit.min.y));
+    raw.scale.setScalar(k);
+    raw.position.set(0, 0.81, pz);
+    a.add(raw);
+    this.colliders.push(box(-1.3, 1.3, pz - 2.05, pz + 2.05));
+    // Red wool runners with gilt borders (the crossing is left bare around the plinth).
+    const carpet = M.paint(0x5a0e15, 0.95, 0), band = M.paint(0x9a7434, 0.6, 0.35);
+    for (const [d0, d1] of [[ST + 0.6, CROSS_D - 2.5], [CROSS_D + 2.5, MZ - 0.6]]) {
+      const L = d1 - d0, zc = Z((d0 + d1) / 2);
+      addMesh(a, boxG(2.6, 0.012, L, 2), carpet, 0, 0.006, zc, NC);
+      for (const sx of [-1, 1]) addMesh(a, boxG(0.07, 0.016, L, 2), band, sx * 1.17, 0.008, zc, NC);
+    }
+    // Two brass chandeliers (their bulbs glow; the pool of light under each is painted on the floor).
+    this.bulbM = this.own(ownGlow(0xffd49a, 2.6));
+    this.lamps.push({ mat: this.bulbM, base: 2.6, flicker: false });
+    for (const d of [10.2, 24.4]) this._chandelier(a, d);
+    // Benches facing the statue.
+    const wood = M.wood(), steel = M.metal(0x2a2e32, 0.4);
+    const zb = Z(24.4);
+    for (const sx of [-1, 1]) {
+      const x = sx * 2.35;
+      addMesh(a, boxG(0.52, 0.06, 1.9, 1), wood, x, 0.46, zb);
+      addMesh(a, boxG(0.5, 0.03, 1.86, 1), M.paint(0x2a0a0d, 0.9, 0), x, 0.505, zb, NC);
+      for (const sz of [-0.78, 0.78]) addMesh(a, boxG(0.46, 0.43, 0.06, 1), steel, x, 0.215, zb + sz);
+      this.colliders.push(box(x - 0.3, x + 0.3, zb - 1.0, zb + 1.0));
+    }
+    // Aisle sconces: frosted tulips on brass arms, flickering, a soft halo on the damask around them.
+    this.sconceM = this.own(ownGlow(0xffc27a, 1.5));
+    this.lamps.push({ mat: this.sconceM, base: 1.5, flicker: true });
+    const brass = M.brass(), frost = M.glass(0xfff0d8, 0.55);
+    const shadeG = simple('sconceShade', () => lathe([[0.03, 0], [0.06, 0.03], [0.085, 0.12], [0.07, 0.2], [0, 0.2]], { alongZ: false, segments: 20, samples: 10 }));
+    const haloG = simple('sconceHalo', () => new THREE.PlaneGeometry(1.5, 1.9));
+    for (const s of [-1, 1]) for (const d of [10.58, 23.7]) {
+      const z = Z(d), xw = s * GX;
+      addMesh(a, boxG(0.03, 0.3, 0.14, 1), brass, xw - s * 0.015, 2.55, z, NC);
+      addMesh(a, boxG(0.22, 0.025, 0.025, 1), brass, xw - s * 0.12, 2.6, z, NC);
+      addMesh(a, shadeG, frost, xw - s * 0.24, 2.55, z, NC);
+      addMesh(a, UNIT.sphere, this.sconceM, xw - s * 0.24, 2.63, z, NC).scale.setScalar(0.035);
+      const h = addMesh(this.group, haloG, M.lightPool(), xw - s * 0.006, 2.7, z, NC);
+      h.rotation.y = -s * Math.PI / 2;
+      h.renderOrder = 3;
+    }
+  }
+  // Brass chandelier at depth d: ceiling rose, chain, cast vase body, a ring of twelve candle bulbs with
+  // drip cups, crystal drops.
+  _chandelier(a, d) {
+    const z = this.Z(d), brass = M.brass(), wax = M.paint(0xf2ead8, 0.6, 0), crystal = M.glass(0xffffff, 0.3);
+    const y = H - 2.9, g = new THREE.Group();
+    g.position.set(0, 0, z);
+    g.add(part(UNIT.cyl, brass, 0, H - 0.05, 0, 0.3, 0.1, 0.3));
+    g.add(part(UNIT.cyl, brass, 0, (H - 0.1 + y + 0.62) / 2, 0, 0.022, H - 0.1 - y - 0.62, 0.022));
+    g.add(part(simple('chandBody', () => lathe([[0.02, 0], [0.12, 0.08], [0.2, 0.22], [0.09, 0.38], [0.06, 0.5], [0.1, 0.58], [0.03, 0.64], [0, 0.64]], { alongZ: false, segments: 28, samples: 20 })), brass, 0, y, 0, 1, 1, 1));
+    const ring = new THREE.Mesh(simple('chandRing', () => new THREE.TorusGeometry(0.95, 0.024, 8, 64).rotateX(Math.PI / 2)), brass);
+    ring.position.y = y + 0.12;
+    g.add(ring);
+    const N = 12;
+    for (let i = 0; i < N; i++) {
+      const ang = (i / N) * Math.PI * 2, cx = Math.cos(ang), cz = Math.sin(ang);
+      const arm = part(UNIT.box, brass, cx * 0.52, y + 0.16, cz * 0.52, 0.86, 0.022, 0.022);
+      arm.rotation.y = -ang;
+      g.add(arm);
+      g.add(part(UNIT.cyl, brass, cx * 0.95, y + 0.17, cz * 0.95, 0.05, 0.03, 0.05));
+      g.add(part(UNIT.cyl, wax, cx * 0.95, y + 0.27, cz * 0.95, 0.022, 0.18, 0.022));
+      const bulb = part(UNIT.sphere, this.bulbM, cx * 0.95, y + 0.4, cz * 0.95, 0.032, 0.05, 0.032);
+      g.add(bulb);
+      if (i % 2 === 0) g.add(part(simple('drop', () => new THREE.OctahedronGeometry(1, 0)), crystal, cx * 0.8, y - 0.06, cz * 0.8, 0.03, 0.07, 0.03));
+    }
+    g.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+    a.add(g);
+    const pool = addMesh(this.group, simple('chandPool', () => new THREE.PlaneGeometry(4.2, 4.2).rotateX(-Math.PI / 2)), M.lightPool(), 0, 0.016, z, NC);
+    pool.renderOrder = 3;
+  }
+
+  // Storage: the transept bays and the alcoves keep what is not on show: a statue under a dust sheet,
+  // picture frames leaning on the wall, packing crates, a vitrine under a sheet.
+  _buildStores(a) {
+    const Z = (d) => this.Z(d), sheet = M.dustSheet(), gilt = M.gilt(), canvasBack = M.paint(0x3a3226, 0.95, 0);
+    const pine = M.paint(0x6b5536, 0.9, 0), batten = M.paint(0x4a3a24, 0.9, 0);
+    const crate = (x, y, d, w, h, l) => {
+      addMesh(a, boxG(w, h, l, 1), pine, x, y + h / 2, Z(d));
+      for (const e of [-1, 1]) {
+        addMesh(a, boxG(w + 0.02, 0.08, 0.03, 1), batten, x, y + 0.1, Z(d) + e * (l / 2 + 0.01), NC);
+        addMesh(a, boxG(w + 0.02, 0.08, 0.03, 1), batten, x, y + h - 0.1, Z(d) + e * (l / 2 + 0.01), NC);
+      }
+      if (y < 0.1) this.colliders.push(this.bx(x - w / 2, x + w / 2, d - l / 2, d + l / 2));
+    };
+    const leaning = (s, d, w, h) => {
+      const f = new THREE.Group();
+      f.position.set(s * (OX - 0.36), 0.02, Z(d));
+      f.rotation.z = -s * 0.13;
+      f.add(part(UNIT.box, canvasBack, 0, h / 2, 0, 0.03, h - 0.1, w - 0.1));
+      for (const e of [-1, 1]) {
+        f.add(part(UNIT.box, gilt, 0, h / 2, e * (w / 2 - 0.05), 0.08, h, 0.1));
+        f.add(part(UNIT.box, gilt, 0, e > 0 ? h - 0.05 : 0.05, 0, 0.08, 0.1, w));
+      }
+      a.add(f);
+      this.colliders.push(this.bx(s * (OX - 0.55), s * OX, d - w / 2, d + w / 2));
+    };
+    for (const s of [-1, 1]) {
+      // Transept bay: shrouded statue on a low plinth, frames against the outer wall.
+      const sx = s * 11.95, sz = Z(CROSS_D);
+      addMesh(a, boxG(1.3, 0.2, 1.3, 1), M.travertine(), sx, 0.1, sz);
+      addMesh(a, sheetG(), sheet, sx, 0.2, sz);
+      this.colliders.push(box(sx - 0.66, sx + 0.66, sz - 0.66, sz + 0.66));
+      leaning(s, 15.55, 1.3, 1.7);
+      leaning(s, 18.75, 1.1, 1.45);
+      // Storage alcove: crates in the far corner, a sheeted vitrine along the far wall.
+      crate(s * 12.25, 0, 31.65, 1.2, 0.9, 1.0);
+      crate(s * 12.2, 0.9, 31.6, 0.8, 0.6, 0.75);
+      crate(s * 12.3, 0, 30.35, 0.9, 0.75, 0.9);
+      const vx = s * 9.5, vd = 31.85;
+      addMesh(a, boxG(1.7, 1.02, 0.72, 1), sheet, vx, 0.51, Z(vd));
+      addMesh(a, boxG(1.8, 0.06, 0.82, 1), sheet, vx, 1.0, Z(vd), NC);
+      this.colliders.push(this.bx(vx - 0.9, vx + 0.9, vd - 0.42, vd + 0.42));
+    }
+  }
+
+  // CCTV, fifteen cameras: stair hall, nave, both aisles (front + back), the transept bays, the storage
+  // alcoves, the four hidden rooms and the upper floor. Every real entrance is in view of one of them:
+  // the camera Professor Youssef turns toward it when he drops a hint.
+  _buildCameras(a) {
+    const Z = (d) => this.Z(d), at = Math.atan2, yHall = this.first ? 3.7 : H - 1.7;
+    const zone = (xa, xb, da, db, y0) => ({ x0: Math.min(xa, xb), x1: Math.max(xa, xb), z0: Z(Math.max(da, db)), z1: Z(Math.min(da, db)), ...(y0 === undefined ? {} : { y0 }) });
+    const mounts = [
+      { x: GX - 0.6, y: yHall, z: this.z0 - HALF - 0.36, yaw: at(-0.45, -1), nx: 0, nz: -1, zone: { x0: -GX, x1: GX, z0: Z(ST), z1: this.z0 + 1 } },
+      { x: CX - 0.9, y: UP - 0.8, z: Z(MZ) + 0.36, yaw: at(-0.3, 1), nx: 0, nz: 1, zone: zone(-CX, CX, ST, MZ) },
+    ];
+    const push = (m) => mounts.push(m) - 1;
+    const idx = this.camIdx = { aisleF: {}, aisleB: {}, bay: {}, alc: {} };
+    for (const s of [-1, 1]) {
+      // Aisle cameras sit at the colonnade end of the end walls and look diagonally down the aisle at its
+      // outer wall, so a curtain or a painting there is seen at an angle, not edge-on.
+      idx.aisleF[s] = push({ x: s * (AIS + 0.35), y: HG - 0.6, z: Z(ST + WALL) - 0.36, yaw: at(s * 0.35, -1), nx: 0, nz: -1, zone: zone(s * CX, s * GX, ST, CROSS_D) });
+      idx.aisleB[s] = push({ x: s * (AIS + 0.35), y: HG - 0.6, z: Z(MZ) + 0.36, yaw: at(s * 0.35, 1), nx: 0, nz: 1, zone: zone(s * CX, s * GX, CROSS_D, MZ) });
+      idx.bay[s] = push({ x: s * (OX - 0.36), y: HG - 0.6, z: Z(CROSS_D), yaw: -s * Math.PI / 2, nx: -s, nz: 0, zone: zone(s * GX, s * OX, TR[0] + HALF, TR[1] - HALF) });
+      idx.alc[s] = push({ x: s * (OX - 0.36), y: HS - 0.5, z: Z((AL + MZ) / 2), yaw: -s * Math.PI / 2, nx: -s, nz: 0, zone: zone(s * RX0, s * OX, AL + HALF, MZ) });
+    }
+    for (const h of this.hidden) {
+      const [r0, r1] = SPANS[h.row], s = h.s;
+      h.cam = push({ x: s * (OX - 0.36), y: HS - 0.5, z: Z(r1) + 0.55, yaw: at(-s * 0.9, 1), nx: -s, nz: 0, zone: zone(s * RX0, s * OX, r0, r1) });
+    }
+    push({ x: -(GX - 0.6), y: H - 1.7, z: this.z1 + HALF + 0.36, yaw: at(0.45, 1), nx: 0, nz: 1, zone: { x0: -GX, x1: GX, z0: this.z1, z1: Z(MZ), y0: UP - 1 } });
+    // The camera that has each real entrance in view.
+    for (const sec of this.secrets) sec.cam = sec.w === 'g' ? (sec.d < CROSS_D ? idx.aisleF : idx.aisleB)[sec.s] : sec.w === 'aF' ? idx.alc[sec.s] : idx.bay[sec.s];
     this.cams = new CameraRig(this.group, a, mounts);
   }
 
@@ -1053,6 +1656,7 @@ class Room {
     for (const l of this.lamps) if (l.flicker) l.mat.emissiveIntensity = l.base * (Math.sin(t * 13 + this.index) > 0.93 || Math.sin(t * 2.7) > 0.985 ? 0.15 : 1);
     this._updateDoor(dt);
     this._updateSeal(dt);
+    this._updateSecrets(dt, t);
     // Key reveal: the drawer unlocks and slides out, glowing; the key gleams on its velvet tray.
     if (this.keyState === 'rising') {
       this.keyT = Math.min(1, this.keyT + dt / 1.5);
@@ -1336,6 +1940,7 @@ export class Gallery {
 
   setOutdoor(town) {
     this.outdoorTown = town;
+    setZones([]);
     this.hemi.color.setHex(0x3a4560); this.hemi.groundColor.setHex(0x1a1410); this.hemi.intensity = 0.32;
     this.moon.intensity = 0.55;
     this.moon.shadow.autoUpdate = true;
@@ -1359,13 +1964,14 @@ export class Gallery {
     this.outdoorTown = null;
   }
 
-  // Point the spotlight pool at the current section: 3 exhibit rooms, quiz board, door, key, corridor.
+  // Point the spotlight pool at the current section: 3 exhibit rooms, quiz board, door, key, centrepiece;
+  // and hand its dark zones (aisles, transept bays, storage alcoves) to the ambient-occlusion field.
   focus(i) {
     this.current = i;
     const r = this.rooms.get(i);
     this.spots.forEach((s) => { s.intensity = 0; s.userData.base = 0; s.distance = 18; s.penumbra = 0.65; s.decay = 2; });
-    if (!r) return;
-    if (r.arena) { r.focusSpots(this.spots, this.alarm); return; }
+    if (!r || r.arena) { setZones([]); if (r) r.focusSpots(this.spots, this.alarm); return; }
+    setZones(r.zones);
     const Z = (d) => r.Z(d);
     const set = (k, p, t, i, ang, col) => { const s = this.spots[k]; s.position.copy(p); s.target.position.copy(t); s.userData.base = s.intensity = i; s.angle = ang; s.color.setHex(col); };
     for (let k = 0; k < 3; k++) {
@@ -1377,8 +1983,9 @@ export class Gallery {
     set(3, V(TERMINAL[0], H - 0.4, tz + 2.2), V(TERMINAL[0], UP + 1.2, tz), 22, 0.4, 0xffd8a0);
     set(4, V(0, H - 0.4, r.z1 + 3.0), V(0, UP + 1.4, r.z1), 32, 0.5, 0xcfe0ff);
     this.aimKeySpot(r);
-    set(6, V(0, H - 0.5, Z(Math.max(1, ST - 1.5))), V(0, 0, Z(ST + 6)), 26, 0.72, 0xffe8c8);
-    this.alarm.position.set(0, H - 0.6, Z(22));
+    // Spot 6: the bronze centrepiece at the crossing, from high in the clerestory.
+    set(6, V(0, H - 0.4, Z(CROSS_D - 4.5)), V(0, 1.3, Z(CROSS_D)), 34, 0.36, 0xffe8c8);
+    this.alarm.position.set(0, H - 0.6, Z(MZ + 3));
   }
   // Spot 5 follows the key: the far end of the corridor while it is hidden, the open cabinet drawer once
   // it is revealed, the anchor ring after it is taken.
@@ -1483,6 +2090,7 @@ export class Gallery {
     for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.surfaceAt(x, z);
     const i = Math.floor(-z / D), d = -z - Math.min(i, ROOM.COUNT) * D;
     if (i > 0 && d > LAND * 0.3 && d < ST && Math.abs(x) < 1.2) return 'carpet';
+    if (i < ROOM.COUNT && Math.abs(x) < 1.3 && d > ST + 0.6 && d < MZ - 0.6 && Math.abs(d - CROSS_D) > 2.5) return 'carpet';
     return 'tile';
   }
 
@@ -1533,4 +2141,4 @@ export class Gallery {
   }
 }
 
-export const LAYOUT = { TERMINAL, SLOTS, KEY_D, ANCHOR, LANDING_D, MZ, MZF, ST, LAND, CX, ROWC, UP, AH, AD, COLS };
+export const LAYOUT = { TERMINAL, SLOTS, KEY_D, ANCHOR, LANDING_D, MZ, MZF, ST, LAND, CX, GX, OX, CROSS_D, UP, AH, AD, COLS };

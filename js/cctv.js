@@ -2,7 +2,9 @@
 //  * CameraRig - the pan/tilt security cameras of one section (or of the final hall), drawn as three
 //    InstancedMeshes (housing, lens glass, tally LED) however many there are. Each camera watches a
 //    zone; the one that sees the player tracks his head and blinks its tally while the teacher talks,
-//    the others sweep slowly. The wall brackets are baked into the section's static architecture.
+//    the others sweep slowly. When he points something out, he turns one camera toward it (focus) and
+//    its night-vision picture goes on the feed (viewFrom). The wall brackets are baked into the
+//    section's static architecture.
 //  * Feed - the live picture-in-picture of the security room: a second Teacher rig at his desk with his
 //    lantern raised, a gooseneck microphone and a wall of monitors behind him. It is rendered into a
 //    corner of the main canvas through a scissor viewport (no second WebGL context); the DOM frame over
@@ -75,6 +77,8 @@ export class CameraRig {
     }
     this.active = -1;
     this.turnSpeed = 0;
+    this.focusI = -1;          // camera turned toward a point of interest (a hint), or -1
+    this.focusP = new THREE.Vector3();
     this._write(0, false);
     for (const im of [this.housing, this.lens, this.led]) im.computeBoundingSphere();
   }
@@ -91,6 +95,21 @@ export class CameraRig {
     return best;
   }
   get activeCam() { return this.cams[this.active] || null; }
+  // Turn camera i toward target (world) until focus(-1).
+  focus(i, target) {
+    this.focusI = i >= 0 && i < this.cams.length ? i : -1;
+    if (target) this.focusP.copy(target);
+  }
+  // Put `cam` (a PerspectiveCamera) in camera i's lens, looking where the head looks.
+  viewFrom(i, cam) {
+    const c = this.cams[i]; if (!c) return;
+    _e.set(c.tilt, c.yaw + c.pan, 0, 'YXZ');
+    _q.setFromEuler(_e);
+    const dir = _p.set(0, 0, 1).applyQuaternion(_q);
+    cam.position.set(c.x + dir.x * 0.24, c.y + dir.y * 0.24, c.z + dir.z * 0.24);
+    cam.lookAt(c.x + dir.x * 10, c.y + dir.y * 10, c.z + dir.z * 10);
+    cam.updateMatrixWorld();
+  }
 
   update(dt, t, p, talking) {
     const a = this.pick(p);
@@ -99,7 +118,12 @@ export class CameraRig {
     let turn = 0;
     this.cams.forEach((c, i) => {
       let panT, tiltT, k;
-      if (i === a) {
+      if (i === this.focusI) {
+        const f = this.focusP, dx = f.x - c.x, dy = f.y - c.y, dz = f.z - c.z;
+        panT = clamp(wrap(Math.atan2(dx, dz) - c.yaw), -1.6, 1.6);
+        tiltT = clamp(Math.atan2(-dy, Math.hypot(dx, dz)), -0.4, 1.2);
+        k = 2.6;
+      } else if (i === a) {
         const dx = p.x - c.x, dy = p.y + 1.55 - c.y, dz = p.z - c.z;
         panT = clamp(wrap(Math.atan2(dx, dz) - c.yaw), -1.5, 1.5);
         tiltT = clamp(Math.atan2(-dy, Math.hypot(dx, dz)), -0.3, 1.1);
@@ -122,7 +146,8 @@ export class CameraRig {
       _m.compose(_p.set(c.x, c.y, c.z), _q.setFromEuler(_e), _one);
       this.housing.setMatrixAt(i, _m); this.lens.setMatrixAt(i, _m); this.led.setMatrixAt(i, _m);
       let r;
-      if (i === this.active) r = talking ? (Math.sin(t * 16) > -0.2 ? 7 : 0.6) : 3.2;   // live: rapid blink
+      if (i === this.focusI) r = Math.sin(t * 22) > 0 ? 8 : 0.8;                         // pointed out: fast blink
+      else if (i === this.active) r = talking ? (Math.sin(t * 16) > -0.2 ? 7 : 0.6) : 3.2;   // live: rapid blink
       else r = Math.sin(t * 2 + i * 1.3) > 0.96 ? 2.4 : 0.32;                          // standby: slow wink
       this.led.setColorAt(i, _c.setRGB(r, r * 0.04, r * 0.03));
     });

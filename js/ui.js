@@ -133,6 +133,12 @@ export class UI {
     }
   }
   cctvTalk(on) { $('cctv').classList.toggle('talk', on); }
+  // Night vision: the feed shows one of the gallery cameras instead of the security room.
+  cctvIR(on, name = '') {
+    $('cctv').classList.toggle('ir', on);
+    const n = document.querySelector('#cctv .cc-name');
+    if (n) n.textContent = on ? name : `📹 ${TEACHER} · غرفة المراقبة`;
+  }
   cctvRect() {
     const r = $('cctv-view').getBoundingClientRect();
     return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };

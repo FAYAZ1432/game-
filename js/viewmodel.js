@@ -178,14 +178,16 @@ export class ViewModel {
 
   resize(aspect) { this.camera.aspect = aspect; this.camera.updateProjectionMatrix(); }
 
-  // light: { hemi (THREE.HemisphereLight of the world), env, envIntensity, flashOn, outdoor }
+  // light: { hemi (THREE.HemisphereLight of the world), env, envIntensity, flashOn, outdoor, amb }
   update(dt, t, player, light) {
     if (!this.visible) return;
     if (light) {
       this.hemi.color.copy(light.hemi.color); this.hemi.groundColor.copy(light.hemi.groundColor);
-      this.hemi.intensity = light.hemi.intensity * 0.85;
+      // amb: the world's ambient-occlusion field at the player (dark aisles, bays, alcoves) dims the hands too.
+      const amb = light.amb ?? 1;
+      this.hemi.intensity = light.hemi.intensity * 0.85 * amb;
       if (this.scene.environment !== light.env) this.scene.environment = light.env;
-      this.scene.environmentIntensity = light.envIntensity;
+      this.scene.environmentIntensity = light.envIntensity * amb;
       this.key.intensity = light.outdoor ? 0.45 : 1.0;
       this.flash.intensity = light.flashOn ? 1.25 : 0;
     }

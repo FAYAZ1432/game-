@@ -10,6 +10,25 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { QUALITY, PLAYER, ATMOS } from './config.js';
 import { buildNightEnv, buildGalleryEnv } from './atmos.js';
 import * as M from './materials.js';
+import { patchAmbient, suspendZones, resumeZones } from './ambient.js';
+
+// Dark zones (world-space ambient occlusion) are patched into the lit shaders before anything compiles.
+patchAmbient();
+
+// CCTV night-vision blit (high quality only): the gallery is rendered through a section camera into a
+// small linear HDR target with the same program variants as the composer's, then exposed, ACES-filmic
+// tone mapped and sRGB encoded into the picture-in-picture box. No main-scene program is ever compiled
+// for a second output format.
+const IRBlitShader = {
+  uniforms: { tMap: { value: null }, uExp: { value: 1.9 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: `uniform sampler2D tMap; uniform float uExp; varying vec2 vUv;
+    vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+    void main(){
+      vec3 c = aces(texture2D(tMap, vUv).rgb * uExp * 0.6);
+      gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+    }`,
+};
 
 // Camera finish, applied after tone mapping (display space): lens chromatic aberration toward the
 // edges, a filmic grade (cool shadows, warm highlights, gentle S-curve), animated grain and vignette.
@@ -73,7 +92,8 @@ export class Engine {
 
     this.composer = null;
     this.overlay = null;      // first-person hands: { scene, camera, pass }
-    this.pip = null;          // CCTV picture-in-picture: { scene, camera, rect: {x, y, w, h} (CSS px), active }
+    this.pip = null;          // CCTV picture-in-picture: { scene, camera, rect: {x, y, w, h} (CSS px), active, ir }
+    this._irRT = null;        // night-vision target + blit (created on first use)
     this.quality = null;
     this.dpr = 1;
     this._low = 0; this._high = 0;
@@ -203,15 +223,53 @@ export class Engine {
 
   // The CCTV feed: drawn straight onto the canvas inside a scissor box under its DOM frame
   // (same context and shader cache as the game; the clear is confined to the box).
+  // ir: the gallery itself through one of the section's cameras, in night vision: the dark zones are
+  // lifted and the exposure pushed for this one render; the shadow maps of the main render are reused.
   _renderPip() {
-    const r = this.renderer, { scene, camera, rect } = this.pip, H = window.innerHeight;
+    const r = this.renderer, { scene, camera, rect, ir } = this.pip, H = window.innerHeight;
     const y = H - rect.y - rect.h;
-    r.setRenderTarget(null);
-    r.setScissorTest(true);
-    r.setScissor(rect.x, y, rect.w, rect.h);
-    r.setViewport(rect.x, y, rect.w, rect.h);
-    r.render(scene, camera);
+    const box = () => { r.setScissorTest(true); r.setScissor(rect.x, y, rect.w, rect.h); r.setViewport(rect.x, y, rect.w, rect.h); };
+    if (ir) {
+      const autoShadows = r.shadowMap.autoUpdate, exposure = r.toneMappingExposure;
+      r.shadowMap.autoUpdate = false;
+      suspendZones();
+      if (this.quality?.bloom && this.composer) {
+        const rt = this._pipTarget(rect);
+        r.setRenderTarget(rt);
+        r.render(scene, camera);
+        r.setRenderTarget(null);
+        this._blit.mat.uniforms.uExp.value = exposure * 2.4;
+        box();
+        r.render(this._blit.scene, this._blit.camera);
+      } else {
+        r.toneMappingExposure = exposure * 2.4;
+        r.setRenderTarget(null);
+        box();
+        r.render(scene, camera);
+        r.toneMappingExposure = exposure;
+      }
+      resumeZones();
+      r.shadowMap.autoUpdate = autoShadows;
+    } else {
+      r.setRenderTarget(null);
+      box();
+      r.render(scene, camera);
+    }
     r.setScissorTest(false);
     r.setViewport(0, 0, window.innerWidth, H);
+  }
+  _pipTarget(rect) {
+    const w = Math.max(16, Math.round(rect.w * this.dpr)), h = Math.max(16, Math.round(rect.h * this.dpr));
+    if (!this._irRT) {
+      this._irRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType });
+      const mat = new THREE.ShaderMaterial({ ...IRBlitShader, uniforms: THREE.UniformsUtils.clone(IRBlitShader.uniforms), depthTest: false, depthWrite: false, toneMapped: false });
+      mat.uniforms.tMap.value = this._irRT.texture;
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+      quad.frustumCulled = false;
+      const s = new THREE.Scene();
+      s.add(quad);
+      this._blit = { scene: s, camera: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), mat };
+    } else if (this._irRT.width !== w || this._irRT.height !== h) this._irRT.setSize(w, h);
+    return this._irRT;
   }
 }

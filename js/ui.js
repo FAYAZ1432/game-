@@ -39,6 +39,7 @@ export class UI {
   setRoom(i) {
     let num, title;
     if (i < 0) { num = 'أمام المعرض'; title = 'المطاردة الافتتاحية'; }
+    else if (i === 0) { num = `القاعة المركزية · ${toAr(1)} / ${toAr(ROOM.COUNT)}`; title = ROOMS[0].title; }
     else if (i < ROOM.COUNT) { num = `الممر ${toAr(i + 1)} / ${toAr(ROOM.COUNT)}`; title = ROOMS[i].title; }
     else if (i === ROOM.COUNT) { num = 'القاعة الكبرى'; title = 'المواجهة الأخيرة'; }
     else { num = 'خارج المعرض'; title = 'النجاة'; }
@@ -106,7 +107,7 @@ export class UI {
       this._stM = mode;
       el.classList.remove('hidden');
       el.dataset.mode = mode;
-      $('stealth-t').textContent = { calm: 'لم يلحظك', suspect: 'يشكّ… لا تتحرك', hunt: 'رآك! اهرب', lost: 'فقد أثرك', camo: 'مُموَّه: فقد أثرك' }[mode] || '';
+      $('stealth-t').textContent = '';   // no words: the eye, its colour and the bar say it all
     }
     if (v !== this._stK) { this._stK = v; el.style.setProperty('--k', v.toFixed(3)); }
   }

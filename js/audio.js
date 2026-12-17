@@ -593,6 +593,41 @@ export class Audio {
     this._noise(0.35, { type: 'bandpass', freq: 1400, q: 0.6, gain: 0.07, attack: 0.03, decay: 0.35, when: 0.05 });
   }
 
+  // ----- Gauntlets: the left hand on its cable, the hands docking, levers and the atrium gate -----
+  reachOut() { // a lighter pneumatic puff and the thin cable whirring off the left spool
+    this._noise(0.14, { type: 'lowpass', freq: 1400, gain: 0.22, decay: 0.14, sweepTo: 400, pan: -0.3 });
+    this._noise(0.16, { type: 'bandpass', freq: 3600, q: 1.8, gain: 0.05, decay: 0.16, sweepTo: 1800, pan: -0.3 });
+    this._tone(140, 0.1, { gain: 0.12, slideTo: 70, pan: -0.3 });
+  }
+  reachGrab() { // glove leather creaking shut and a small servo click
+    this._noise(0.06, { type: 'bandpass', freq: 900, q: 1.2, gain: 0.12, decay: 0.06 });
+    this._tone(2400, 0.02, { type: 'square', gain: 0.03, when: 0.02 });
+  }
+  dock(pan = 0) { // a hand snapping back onto its bracer nozzle
+    this._noise(0.03, { type: 'bandpass', freq: 2600, q: 4, gain: 0.18, decay: 0.03, pan });
+    this._tone(520, 0.08, { type: 'triangle', gain: 0.06, pan });
+    this._tone(90, 0.08, { gain: 0.1, slideTo: 60, pan });
+  }
+  leverPull(pan = -0.2) { // a heavy iron lever ratcheting down, then the latch thrown
+    for (let i = 0; i < 7; i++) this._noise(0.015, { type: 'bandpass', freq: 1700 - i * 90, q: 5, gain: 0.12, decay: 0.015, when: i * 0.07, pan });
+    this._tone(160, 0.5, { type: 'sawtooth', gain: 0.04, attack: 0.05, slideTo: 110, pan });
+    this._noise(0.12, { type: 'lowpass', freq: 500, gain: 0.35, decay: 0.12, when: 0.5, pan });
+    this.metalHit(0.5, 0.25);
+  }
+  gateRise(dur = 3.2) { // the counterweights drop, chains rattle over the pulleys, the grille grinds up
+    this._noise(dur, { type: 'bandpass', freq: 200, q: 0.8, gain: 0.3, attack: 0.2, decay: dur, sweepTo: 150 });
+    this._tone(48, dur, { gain: 0.2, attack: 0.3 });
+    for (let i = 0, n = Math.floor(dur * 14); i < n; i++) this._noise(0.02, { type: 'bandpass', freq: 2000 + Math.random() * 2500, q: 6, gain: 0.04 + Math.random() * 0.05, decay: 0.02, when: (i / n) * dur });
+    this.metalHit(dur, 0.35);
+  }
+  gateDrop() { // the grille falls in its grooves and hits the stone sill
+    this._noise(0.35, { type: 'highpass', freq: 2500, gain: 0.12, decay: 0.35 });
+    for (let i = 0; i < 9; i++) this._noise(0.02, { type: 'bandpass', freq: 1800 + Math.random() * 2400, q: 6, gain: 0.08, decay: 0.02, when: i * 0.03 });
+    this._tone(60, 0.7, { gain: 0.8, slideTo: 28, when: 0.3 });
+    this._noise(0.6, { type: 'lowpass', freq: 500, gain: 0.75, decay: 0.6, when: 0.3 });
+    this.metalHit(0.3, 0.7);
+  }
+
   // ----- Key, PC, phone -----
   keyAppear() { // brass mechanism + glass bell lifting + a warm chime
     for (let i = 0; i < 6; i++) this._noise(0.02, { type: 'bandpass', freq: 1800 + i * 160, q: 6, gain: 0.08, decay: 0.02, when: i * 0.11 });

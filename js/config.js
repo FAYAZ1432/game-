@@ -20,6 +20,7 @@ export const ROOM = {
   CW: 8.0,        // nave width (between the two colonnades)
   HS: 4.0,        // hidden rooms / storage alcoves ceiling height
   MZ: 32.4,       // distance into the section of the mezzanine front wall
+  HA: 16.5,       // section 0 (the central atrium): roof height over the nave and the high walkways
 };
 
 // Final hall (after section 10): the fight with the giant arthropod. Exit door leads to the street.
@@ -133,6 +134,9 @@ export const HOOK = {
   SPEED: 46,        // grapple head flight speed (m/s)
   PULL: 11,         // reel-in speed (m/s along the path)
   MIN_T: 0.75, MAX_T: 1.7,
+  TUG_T: 0.6,       // right hand dragging a lever down its arc (s)
+  REACH_SPEED: 24,  // left hand flying out on its cable to what you clicked (m/s)
+  HAND_SCALE: 1.2,  // size of a hand flying in the world (slightly larger than life, to read at range)
 };
 
 // Dissection knife: also the melee weapon (slash, parry).

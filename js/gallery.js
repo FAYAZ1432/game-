@@ -16,6 +16,10 @@
 //                found with the flashlight and Professor Youssef's hints over the CCTV
 //   d 32.4..38.4 upper floor (mezzanine) reached only with the grappling hook (anchor ring over the
 //                balustrade): bronze door at z1, quiz board, a second PC
+// Section 0 is the central atrium of the facility: the nave and both aisles rise to a roof at HA with a
+//   moonlit skylight, two high walkways run over the colonnades past the sealed doors of the wings, long
+//   banners and a suspended fossil skeleton hang in the void, and an iron gate (raised by a high lever that
+//   only the right gauntlet can reach) closes it off from the vestibule.
 import * as THREE from 'three';
 import { ROOM, DOOR, ATMOS, ARENA, FIGHT } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
@@ -30,6 +34,8 @@ import { toAr, easeOutCubic, easeInCubic, easeOutBounce, clamp } from './util.js
 
 const { W, MW, D, H, HG, WALL, DOOR_W, DOOR_H, UP, ST, CW, HS, MZ } = ROOM;
 const HALF = WALL / 2;
+const HA = ROOM.HA;                             // section 0 (central atrium): roof over the nave and the walkways
+const WK = HG + 0.22;                           // atrium walkway floor (slab on the aisle ceilings)
 const LAND = 1.2;                               // landing depth at the top of a stair hall
 const STEPS = 22;                               // risers per flight
 // Ground floor plan (x across, d = depth into the section).
@@ -417,6 +423,148 @@ function foldingScreen() {
   return g;
 }
 
+// ---------- Atrium dressing (section 0): banner and plaque atlases ----------
+// Plane whose UVs pick one cell of an atlas (cols x rows, row 0 at the top of the canvas).
+function atlasPlane(w, h, col, cols, row, rows) {
+  const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, (col + uv.getX(i)) / cols, (rows - 1 - row + uv.getY(i)) / rows);
+  return g;
+}
+// Gold emblem of an arthropod group, drawn with a few strokes (centre cx, cy, size s).
+function emblem(g, kind, cx, cy, s) {
+  g.save();
+  g.translate(cx, cy);
+  g.strokeStyle = '#d9b25e'; g.fillStyle = '#d9b25e'; g.lineWidth = s * 0.045; g.lineCap = 'round';
+  const ell = (x, y, rx, ry, rot = 0) => { g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); g.fill(); };
+  const line = (pts) => { g.beginPath(); g.moveTo(pts[0] * s, pts[1] * s); for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i] * s, pts[i + 1] * s); g.stroke(); };
+  if (kind === 'scorpion') {
+    ell(0, s * 0.12, s * 0.16, s * 0.3);
+    ell(0, -s * 0.22, s * 0.13, s * 0.1);
+    for (const e of [-1, 1]) {
+      line([e * 0.1, -0.3, e * 0.3, -0.5, e * 0.36, -0.62]);
+      ell(e * s * 0.38, -s * 0.68, s * 0.08, s * 0.05, e * 0.6);
+      for (let k = 0; k < 4; k++) line([e * 0.12, -0.05 + k * 0.1, e * 0.34, 0.0 + k * 0.12, e * 0.44, 0.1 + k * 0.13]);
+    }
+    g.beginPath(); g.moveTo(0, s * 0.4); g.quadraticCurveTo(s * 0.1, s * 0.75, s * 0.32, s * 0.62); g.quadraticCurveTo(s * 0.44, s * 0.5, s * 0.3, s * 0.4); g.stroke();
+  } else if (kind === 'beetle') {
+    ell(0, s * 0.1, s * 0.22, s * 0.34);
+    ell(0, -s * 0.3, s * 0.12, s * 0.09);
+    g.strokeStyle = '#3a0a10'; line([0, -0.2, 0, 0.44]); g.strokeStyle = '#d9b25e';
+    for (const e of [-1, 1]) {
+      line([e * 0.08, -0.38, e * 0.2, -0.56, e * 0.26, -0.62]);
+      for (let k = 0; k < 3; k++) line([e * 0.18, -0.08 + k * 0.16, e * 0.36, -0.12 + k * 0.2, e * 0.42, k * 0.24]);
+    }
+  } else if (kind === 'spider') {
+    ell(0, -s * 0.12, s * 0.14, s * 0.13);
+    ell(0, s * 0.22, s * 0.2, s * 0.24);
+    for (const e of [-1, 1]) for (let k = 0; k < 4; k++) {
+      const a0 = -0.3 + k * 0.2;
+      line([e * 0.1, -0.14 + k * 0.05, e * 0.34, a0 - 0.25, e * 0.52, a0 + 0.1]);
+    }
+  } else if (kind === 'crab') {
+    ell(0, 0, s * 0.34, s * 0.22);
+    for (const e of [-1, 1]) {
+      line([e * 0.26, -0.12, e * 0.44, -0.36]);
+      ell(e * s * 0.48, -s * 0.44, s * 0.11, s * 0.07, e * 0.7);
+      line([e * 0.06, -0.2, e * 0.08, -0.32]);
+      for (let k = 0; k < 4; k++) line([e * 0.28, -0.02 + k * 0.07, e * 0.46, 0.08 + k * 0.1, e * 0.5, 0.2 + k * 0.1]);
+    }
+  } else if (kind === 'centipede') {
+    for (let k = 0; k < 11; k++) {
+      const y = -0.55 + k * 0.1, x = Math.sin(k * 0.7) * 0.12;
+      ell(x * s, y * s, s * 0.075, s * 0.045);
+      for (const e of [-1, 1]) line([x + e * 0.06, y, x + e * 0.2, y + 0.04]);
+    }
+    for (const e of [-1, 1]) line([e * 0.03, -0.6, e * 0.14, -0.74]);
+  } else {
+    ell(0, 0, s * 0.3, s * 0.42);
+    g.strokeStyle = '#3a0a10';
+    line([-0.1, -0.3, -0.1, 0.4]); line([0.1, -0.3, 0.1, 0.4]);
+    for (let k = 0; k < 7; k++) line([-0.28, -0.12 + k * 0.08, 0.28, -0.12 + k * 0.08]);
+    g.beginPath(); g.arc(0, -s * 0.18, s * 0.27, Math.PI * 1.08, Math.PI * 1.92); g.stroke();
+  }
+  g.restore();
+}
+// Six cloth banners side by side: the group name, an emblem, one line about it, a fringe.
+const BANNERS = [
+  ['المفصليات', 'أكبر شعبة في المملكة الحيوانية', 'scorpion', '#3d0b10'],
+  ['الحشرات', 'ثلاثة أزواج من الأرجل', 'beetle', '#0f2a24'],
+  ['العنكبيات', 'أربعة أزواج من الأرجل', 'spider', '#3d0b10'],
+  ['القشريات', 'زوجان من قرون الاستشعار', 'crab', '#0f2a24'],
+  ['عديدات الأرجل', 'حلقات كثيرة وأرجل كثيرة', 'centipede', '#3d0b10'],
+  ['ثلاثيات الفصوص', 'مفصليات بائدة من البحار القديمة', 'trilobite', '#0f2a24'],
+];
+function bannerAtlas() {
+  const BW = 256, BH = 1024;
+  return canvasTex(BW * BANNERS.length, BH, (g) => {
+    BANNERS.forEach(([title, sub, kind, bg], i) => {
+      const x0 = i * BW;
+      const grd = g.createLinearGradient(x0, 0, x0 + BW, 0);
+      grd.addColorStop(0, '#000000'); grd.addColorStop(0.12, bg); grd.addColorStop(0.88, bg); grd.addColorStop(1, '#000000');
+      g.fillStyle = grd; g.fillRect(x0, 0, BW, BH);
+      g.strokeStyle = '#b8914a'; g.lineWidth = 6; g.strokeRect(x0 + 14, 14, BW - 28, BH - 90);
+      g.lineWidth = 2; g.strokeRect(x0 + 24, 24, BW - 48, BH - 110);
+      g.fillStyle = '#e9d9b0'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = '900 46px Cairo, Tahoma, sans-serif';
+      g.fillText(title, x0 + BW / 2, 110, BW - 60);
+      g.fillStyle = '#b8914a'; g.fillRect(x0 + 60, 160, BW - 120, 3);
+      emblem(g, kind, x0 + BW / 2, 470, 190);
+      g.fillStyle = '#d8c79c'; g.font = '700 22px Cairo, Tahoma, sans-serif';
+      const words = sub.split(' '), half = Math.ceil(words.length / 2);
+      g.fillText(words.slice(0, half).join(' '), x0 + BW / 2, 790, BW - 50);
+      g.fillText(words.slice(half).join(' '), x0 + BW / 2, 828, BW - 50);
+      // Fringe: gold tassels along the bottom edge.
+      g.fillStyle = '#b8914a';
+      for (let k = 0; k < 9; k++) {
+        const tx = x0 + 22 + k * ((BW - 44) / 8);
+        g.beginPath(); g.moveTo(tx - 10, BH - 76); g.lineTo(tx + 10, BH - 76); g.lineTo(tx, BH - 20); g.closePath(); g.fill();
+      }
+    });
+  });
+}
+// Bronze plaques (one per row): the sealed wings and the two big signs of the atrium.
+const PLAQUES = [
+  'جناح القشريات · مغلق', 'جناح العنكبيات · مغلق', 'جناح الحشرات · مغلق',
+  'جناح عديدات الأرجل · مغلق', 'مختبر الأستاذ يوسف · ممنوع الدخول', 'الأرشيف العلمي · مغلق',
+  'القاعة المركزية · معرض المفصليات', 'إلى الأجنحة: الباب البرونزي في الطابق العلوي',
+];
+function plaqueAtlas() {
+  const PW = 1024, PH = 192;
+  return canvasTex(PW, PH * PLAQUES.length, (g) => {
+    PLAQUES.forEach((text, i) => {
+      const y0 = i * PH;
+      const grd = g.createLinearGradient(0, y0, 0, y0 + PH);
+      grd.addColorStop(0, '#3b2a17'); grd.addColorStop(0.5, '#24180c'); grd.addColorStop(1, '#3b2a17');
+      g.fillStyle = grd; g.fillRect(0, y0, PW, PH);
+      g.strokeStyle = '#c9a25a'; g.lineWidth = 8; g.strokeRect(10, y0 + 10, PW - 20, PH - 20);
+      g.fillStyle = '#efe0bb'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = `900 ${i >= 6 ? 66 : 74}px Cairo, Tahoma, sans-serif`;
+      g.fillText(text, PW / 2, y0 + PH / 2 + 4, PW - 80);
+    });
+  });
+}
+// Moonlit skylight glass: dark blue panes, a brighter haze where the moon is, iron mullions, a few dirty
+// and cracked panes.
+function skylightTex() {
+  return canvasTex(512, 1024, (g, w, h) => {
+    const grd = g.createRadialGradient(w * 0.62, h * 0.38, 20, w * 0.62, h * 0.38, h * 0.7);
+    grd.addColorStop(0, '#9fb6d8'); grd.addColorStop(0.25, '#3c5476'); grd.addColorStop(1, '#0b1422');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    const R = mulberry(77);
+    for (let i = 0; i < 26; i++) { g.fillStyle = `rgba(10,14,20,${0.15 + R() * 0.35})`; g.fillRect(Math.floor(R() * 4) * (w / 4), Math.floor(R() * 10) * (h / 10), w / 4, h / 10); }
+    g.strokeStyle = '#0a0c0f'; g.lineWidth = 14;
+    for (let k = 0; k <= 4; k++) { g.beginPath(); g.moveTo((k * w) / 4, 0); g.lineTo((k * w) / 4, h); g.stroke(); }
+    for (let k = 0; k <= 10; k++) { g.beginPath(); g.moveTo(0, (k * h) / 10); g.lineTo(w, (k * h) / 10); g.stroke(); }
+    g.strokeStyle = 'rgba(220,235,255,0.35)'; g.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      let x = R() * w, y = R() * h;
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 5; k++) { x += (R() - 0.5) * 60; y += (R() - 0.5) * 60; g.lineTo(x, y); }
+      g.stroke();
+    }
+  });
+}
+
 // ---------- Shared builders (sections + arena) ----------
 // Stone door surround on a wall face zf (dir = into the room): jambs on plinth blocks, frieze, cornice.
 function architrave(a, zf, dir, y0) {
@@ -770,6 +918,7 @@ class Room {
     this.colliders = [];
     this.hits = [];
     this.anchors = [];
+    this.levers = [];                    // right-hand levers (section 0: the atrium gate)
     this.exhibits = [];
     this.lamps = [];
     this.pcs = [];
@@ -802,7 +951,7 @@ class Room {
     addMesh(a, floorG(W, MZ - ST), M.marbleFloor(), 0, 0, Z((ST + MZ) / 2), NC);
     addMesh(a, floorG(MW, D - MZ), M.marbleFloor(), 0, UP, Z((MZ + D) / 2), NC);
     addMesh(a, ceilG(MW, ST), M.ceiling(), 0, H, Z(ST / 2), NC);
-    addMesh(a, ceilG(CW, MZ - ST), M.ceiling(), 0, H, Z((ST + MZ) / 2), NC);
+    if (!this.first) addMesh(a, ceilG(CW, MZ - ST), M.ceiling(), 0, H, Z((ST + MZ) / 2), NC);
     addMesh(a, ceilG(MW, D - MZ), M.ceiling(), 0, H, Z((MZ + D) / 2), NC);
     const aw = GX - AIS;
     for (const s of [-1, 1]) {
@@ -852,7 +1001,7 @@ class Room {
     this._buildStores(a);
     this._buildAnchor();
     this._buildCameras(a);
-    if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); }
+    if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); this._buildAtrium(a); this._buildGate(a); }
     grp.add(bakeStatic(a));
     this.arch = null;
   }
@@ -925,7 +1074,7 @@ class Room {
       wallX(TR[1] - HALF, TR[1] + HALF, s * RX0, s * (OX + WALL), HG, gX(C, 'bB'));
       wallX(AL - HALF, AL + HALF, s * RX0, s * (OX + WALL), HG, gX(C, 'aF'));
       // Clerestory over the colonnade, its architrave, the fluted columns.
-      addMesh(a, boxG(WALL, H - HG, MZ - ST), wallM, s * CX, (HG + H) / 2, this.Z((ST + MZ) / 2), NC);
+      if (!this.first) addMesh(a, boxG(WALL, H - HG, MZ - ST), wallM, s * CX, (HG + H) / 2, this.Z((ST + MZ) / 2), NC);
       addMesh(a, boxG(0.64, 0.62, MZ - ST, 2), stone, s * CX, HG - 0.31, this.Z((ST + MZ) / 2), NC);
       for (const d of COL_D) this._column(a, s * CX, d);
     }
@@ -979,7 +1128,7 @@ class Room {
       const g = this.gaps.g[s], gx = (w) => this.gaps.x[`${w}${s}`];
       // Stair hall end walls (facing the stairs) and the nave clerestory (the nave's cove + wash).
       wallRun(a, s * (CX + (GX - CX) / 2), Z(ST), GX - CX, 0, 1, 0, H);
-      wallRun(a, s * (CX - HALF), Z((ST + MZ) / 2), MZ - ST, -s, 0, HG, H, { low: false });
+      if (!this.first) wallRun(a, s * (CX - HALF), Z((ST + MZ) / 2), MZ - ST, -s, 0, HG, H, { low: false });
       // Aisle: outer wall (curtains / paintings hang here), stair-hall end, mezzanine end.
       face('d', s * GX, ST + WALL, TR[0] + HALF, -s, HG, g, DIM);
       face('d', s * GX, TR[1] - HALF, MZ, -s, HG, [...g, ALC_DOOR], DIM);
@@ -1029,8 +1178,8 @@ class Room {
       addMesh(a, boxG(w, 0.025, 0.3, 3), gold, x, H - 0.4325, Z(d), NC);
     };
     for (const d of [1.6, 4.8, MZ + 3.1, D - 0.5]) beam(MW, 0, d);
-    for (const d of [ST + 0.2, ...COL_D, MZ - 0.2]) beam(CW - WALL, 0, d);
-    for (const x of [-1.6, 1.6]) for (const [d0, d1] of [[0, ST], [ST, MZ], [MZ, D]]) {
+    if (!this.first) for (const d of [ST + 0.2, ...COL_D, MZ - 0.2]) beam(CW - WALL, 0, d);
+    for (const x of [-1.6, 1.6]) for (const [d0, d1] of this.first ? [[0, ST], [MZ, D]] : [[0, ST], [ST, MZ], [MZ, D]]) {
       addMesh(a, boxG(0.36, 0.42, d1 - d0, 3), crown, x, H - 0.21, Z((d0 + d1) / 2), NC);
       addMesh(a, boxG(0.3, 0.025, d1 - d0, 3), gold, x, H - 0.4325, Z((d0 + d1) / 2), NC);
     }
@@ -1662,10 +1811,11 @@ class Room {
   // drip cups, crystal drops.
   _chandelier(a, d) {
     const z = this.Z(d), brass = M.brass(), wax = M.paint(0xf2ead8, 0.6, 0), crystal = M.glass(0xffffff, 0.3);
-    const y = H - 2.9, g = new THREE.Group();
+    // In the atrium they hang on long chains from the roof trusses (top = the underside of a truss).
+    const top = this.first ? HA - 0.6 : H, y = this.first ? 7.4 : H - 2.9, g = new THREE.Group();
     g.position.set(0, 0, z);
-    g.add(part(UNIT.cyl, brass, 0, H - 0.05, 0, 0.3, 0.1, 0.3));
-    g.add(part(UNIT.cyl, brass, 0, (H - 0.1 + y + 0.62) / 2, 0, 0.022, H - 0.1 - y - 0.62, 0.022));
+    g.add(part(UNIT.cyl, brass, 0, top - 0.05, 0, 0.3, 0.1, 0.3));
+    g.add(part(UNIT.cyl, brass, 0, (top - 0.1 + y + 0.62) / 2, 0, 0.022, top - 0.1 - y - 0.62, 0.022));
     g.add(part(simple('chandBody', () => lathe([[0.02, 0], [0.12, 0.08], [0.2, 0.22], [0.09, 0.38], [0.06, 0.5], [0.1, 0.58], [0.03, 0.64], [0, 0.64]], { alongZ: false, segments: 28, samples: 20 })), brass, 0, y, 0, 1, 1, 1));
     const ring = new THREE.Mesh(simple('chandRing', () => new THREE.TorusGeometry(0.95, 0.024, 8, 64).rotateX(Math.PI / 2)), brass);
     ring.position.y = y + 0.12;
@@ -1782,18 +1932,266 @@ class Room {
     grp.add(lid);
     const props = new THREE.Group();
     props.position.set(x, 0.955, z);
-    const steel = M.metal(0xcfd4d8, 0.2), wood = M.wood(), gun = M.metal(0x2c3136, 0.4);
-    props.add(part(UNIT.box, steel, -0.22, 0, 0.12, 0.2, 0.006, 0.032));
-    props.add(part(UNIT.box, wood, -0.22, 0, -0.03, 0.03, 0.02, 0.13));
-    const barrel = part(UNIT.cyl, gun, 0.12, 0.01, 0, 0.045, 0.34, 0.045); barrel.rotation.x = Math.PI / 2;
-    const claw = part(UNIT.cone, steel, 0.12, 0.01, -0.2, 0.05, 0.08, 0.05); claw.rotation.x = -Math.PI / 2;
-    props.add(barrel, claw, part(UNIT.box, gun, 0.12, 0, 0.13, 0.05, 0.03, 0.1));
+    // The two gauntlets in their foam cut-outs: the dissection gauntlet (graphite, teal glow) on the left,
+    // the hook gauntlet (copper, amber glow, claw fingertips) on the right.
+    const glove = M.paint(0x15130f, 0.6, 0.05), steel = M.metal(0xa3abb2, 0.26);
+    [[-0.2, M.metal(0x1d2326, 0.42), M.basicGlow(0x34ffd2), false], [0.2, M.metal(0x6b4026, 0.36), M.basicGlow(0xffa22e), true]].forEach(([gx, shell, glowM, claws]) => {
+      const br = part(UNIT.cyl, shell, gx, 0.03, 0.07, 0.045, 0.24, 0.045);
+      br.rotation.x = Math.PI / 2;
+      props.add(br);
+      props.add(part(UNIT.box, glowM, gx - Math.sign(gx) * 0.044, 0.05, 0.07, 0.006, 0.006, 0.17));
+      props.add(part(UNIT.sphere, glove, gx, 0.02, -0.1, 0.042, 0.018, 0.05));
+      for (let k = 0; k < 4; k++) {
+        props.add(part(UNIT.box, glove, gx - 0.027 + k * 0.018, 0.016, -0.18, 0.012, 0.012, 0.07));
+        if (claws) { const c = part(UNIT.cone, steel, gx - 0.027 + k * 0.018, 0.016, -0.214, 0.006, 0.016, 0.006); c.rotation.x = -Math.PI / 2; props.add(c); }
+      }
+    });
     grp.add(props);
     this.toolCase = { lid, props, t: 0, open: false };
     this.colliders.push(box(x - 0.45, x + 0.45, z - 0.28, z + 0.28, { top: 0.94 }));
   }
   openCase() { if (this.toolCase) this.toolCase.open = true; }
   emptyCase() { if (this.toolCase) this.toolCase.props.visible = false; }
+
+  // ---- Section 0: the central atrium ----
+  // The nave and both aisles rise to a roof at HA with a moonlit skylight. The aisle ceilings carry two high
+  // walkways (iron railings over the colonnades); their back walls hold the sealed doors of the wings under
+  // bronze plaques, between tall pilasters. Long banners hang from the roof trusses, a giant fossil
+  // millipede is suspended over the crossing and two vitrines flank the bronze centrepiece. All static
+  // parts go into the baked architecture; only the banners sway (one material, six meshes).
+  _buildAtrium(a) {
+    const Z = (d) => this.Z(d), grp = this.group, wallM = M.damask(), stone = M.travertine();
+    const iron = M.metal(0x1f2226, 0.48), brass = M.brass(), gold = M.gilt(), dark = M.paint(0x060606, 0.9, 0);
+    const { CROSS_D } = this.L, L0 = ST + WALL, LEN = MZ - L0, mid = (L0 + MZ) / 2;
+    const chD = [(ST + CROSS_D - 2.5) / 2, (CROSS_D + 2.5 + MZ) / 2];        // chandeliers (see _buildNave)
+    // Upper walls: behind the walkways (x = +-GX, HG..HA) and over the stair hall / the mezzanine opening.
+    for (const s of [-1, 1]) {
+      addMesh(a, boxG(WALL, HA - HG, MZ - ST), wallM, s * (GX + HALF), (HG + HA) / 2, Z((ST + MZ) / 2), NC);
+      wallRun(a, s * GX, Z(mid), LEN, -s, 0, WK, HA);
+    }
+    addMesh(a, boxG(MW + 2 * WALL, HA - H, WALL), wallM, 0, (H + HA) / 2, Z(ST + HALF), NC);
+    addMesh(a, boxG(MW + 2 * WALL, HA - H, WALL), wallM, 0, (H + HA) / 2, Z(MZ + HALF), NC);
+    wallRun(a, 0, Z(ST + WALL), MW, 0, -1, H, HA, { low: false });
+    wallRun(a, 0, Z(MZ), MW, 0, 1, H, HA, { low: false });
+    // Walkways: a stone slab on each aisle ceiling, a marble floor, a gilt fascia toward the void and an
+    // iron railing (posts every 16 cm, newels every few metres, brass handrail).
+    const deckX0 = CX - 0.32, deckW = GX - deckX0;
+    const post = simple('atrPost', () => new THREE.BoxGeometry(0.018, 0.98, 0.018));
+    const newel = simple('atrNewel', () => new THREE.BoxGeometry(0.09, 1.14, 0.09));
+    const hand = simple(`atrRail:${f3(LEN)}`, () => new THREE.CylinderGeometry(0.035, 0.035, LEN, 12).rotateX(Math.PI / 2));
+    for (const s of [-1, 1]) {
+      const xc = s * (deckX0 + deckW / 2), rx = s * (CX - 0.2);
+      addMesh(a, boxG(deckW, 0.22, LEN, 2), stone, xc, HG + 0.11, Z(mid), NC);
+      addMesh(a, floorG(deckW - 0.02, LEN), M.marbleFloor(), xc, WK + 0.003, Z(mid), NC);
+      addMesh(a, boxG(0.04, 0.3, LEN, 2), gold, s * (deckX0 - 0.02), HG + 0.06, Z(mid), NC);
+      addMesh(a, boxG(0.05, 0.05, LEN, 2), iron, rx, WK + 0.06, Z(mid), NC);
+      addMesh(a, hand, brass, rx, WK + 1.05, Z(mid), NC);
+      const n = Math.floor(LEN / 0.16);
+      for (let k = 0; k <= n; k++) addMesh(a, post, iron, rx, WK + 0.55, Z(L0 + (k / n) * LEN), NC);
+      for (let k = 0; k <= 8; k++) addMesh(a, newel, iron, rx, WK + 0.57, Z(L0 + (k / 8) * LEN), NC);
+    }
+    // Wing doors (sealed: chained, red lock lamp) under their plaques, between tall pilasters.
+    const plaqueM = this.own(new THREE.MeshBasicMaterial({ map: plaqueAtlas(), color: new THREE.Color(0.85, 0.82, 0.76) }));
+    plaqueM.userData.ownTexture = plaqueM.map;
+    const lockM = this.own(ownGlow(0xff2a1a, 2.2));
+    const pShaft = simple('atrPil', () => scaleUV(new THREE.BoxGeometry(0.3, HA - WK - 1.45, 0.62), 0.5, 3));
+    const pCapG = simple('atrPilCap', () => new THREE.BoxGeometry(0.38, 0.3, 0.78));
+    const lampG = simple('wingLamp', () => new THREE.SphereGeometry(0.07, 12, 8));
+    let row = 0;
+    for (const s of [-1, 1]) {
+      const xf = s * GX;
+      for (const f of [0.04, 0.34, 0.66, 0.96]) {
+        const z = Z(L0 + f * LEN);
+        addMesh(a, pCapG, stone, xf - s * 0.19, WK + 0.15, z, NC);
+        addMesh(a, pShaft, stone, xf - s * 0.15, WK + 0.3 + (HA - WK - 1.45) / 2, z, NC);
+        addMesh(a, pCapG, stone, xf - s * 0.19, HA - 1.0, z, NC);
+      }
+      for (const f of [0.19, 0.5, 0.81]) {
+        const z = Z(L0 + f * LEN);
+        addMesh(a, boxG(0.05, 3.5, 2.5, 1), dark, xf - s * 0.025, WK + 1.75, z, NC);
+        for (const e of [-1, 1]) {
+          addMesh(a, boxG(0.09, 3.2, 1.0, 1), M.bronze(), xf - s * 0.07, WK + 1.6, z + e * 0.51, NC);
+          addMesh(a, boxG(0.18, 3.5, 0.2, 1), stone, xf - s * 0.09, WK + 1.75, z + e * 1.15, NC);
+          addMesh(a, boxG(0.05, 0.36, 0.05, 1), brass, xf - s * 0.13, WK + 1.55, z + e * 0.12, NC);
+        }
+        addMesh(a, boxG(0.22, 0.3, 2.5, 1), stone, xf - s * 0.11, WK + 3.62, z, NC);
+        addMesh(a, boxG(0.03, 0.05, 1.3, 1), iron, xf - s * 0.15, WK + 1.48, z, NC);
+        addMesh(a, boxG(0.08, 0.14, 0.1, 1), brass, xf - s * 0.17, WK + 1.4, z, NC);
+        addMesh(a, lampG, lockM, xf - s * 0.12, WK + 4.0, z, NC);
+        const sign = addMesh(a, atlasPlane(1.9, 0.36, 0, 1, row++, PLAQUES.length), plaqueM, xf - s * 0.14, WK + 4.38, z, NC);
+        sign.rotation.y = -s * Math.PI / 2;
+      }
+    }
+    // The two big plaques on the end walls, above the gate and above the mezzanine opening.
+    addMesh(a, atlasPlane(5.0, 0.94, 0, 1, 6, PLAQUES.length), plaqueM, 0, H + 1.6, Z(ST + WALL) - 0.03, NC).rotation.y = Math.PI;
+    addMesh(a, atlasPlane(5.0, 0.94, 0, 1, 7, PLAQUES.length), plaqueM, 0, H + 1.6, Z(MZ) + 0.03, NC);
+    // Roof: ceiling around a long skylight (a lightwell up to the moonlit glass), iron trusses.
+    const SKX = 3.0, SK0 = L0 + 3.2, SK1 = MZ - 3.2, SKY = HA + 0.8;
+    for (const s of [-1, 1]) addMesh(a, ceilG(GX - SKX, MZ - ST), M.ceiling(), s * (SKX + (GX - SKX) / 2), HA, Z((ST + MZ) / 2), NC);
+    for (const [d0, d1] of [[ST, SK0], [SK1, MZ]]) addMesh(a, ceilG(2 * SKX, d1 - d0), M.ceiling(), 0, HA, Z((d0 + d1) / 2), NC);
+    for (const s of [-1, 1]) addMesh(a, boxG(0.12, SKY - HA, SK1 - SK0, 2), stone, s * (SKX + 0.06), (HA + SKY) / 2, Z((SK0 + SK1) / 2), NC);
+    for (const d of [SK0, SK1]) addMesh(a, boxG(2 * SKX + 0.24, SKY - HA, 0.12, 2), stone, 0, (HA + SKY) / 2, Z(d), NC);
+    const skyM = this.own(new THREE.MeshBasicMaterial({ map: skylightTex(), color: new THREE.Color(0.55, 0.62, 0.8) }));
+    skyM.userData.ownTexture = skyM.map;
+    addMesh(a, new THREE.PlaneGeometry(2 * SKX, SK1 - SK0).rotateX(Math.PI / 2), skyM, 0, SKY - 0.01, Z((SK0 + SK1) / 2), NC);
+    const trussD = [L0 + 1.4, chD[0], CROSS_D, chD[1], MZ - 1.4];
+    for (const d of trussD) {
+      addMesh(a, boxG(MW, 0.5, 0.26, 2), iron, 0, HA - 0.35, Z(d), NC);
+      addMesh(a, boxG(MW, 0.04, 0.3, 2), gold, 0, HA - 0.62, Z(d), NC);
+      for (const s of [-1, 1]) addMesh(a, boxG(0.3, 1.2, 0.26, 1), iron, s * (GX - 0.15), HA - 1.0, Z(d), NC);
+    }
+    // Banners: from the three middle trusses, over the colonnade lines on both sides.
+    const banM = this.own(new THREE.MeshStandardMaterial({ map: bannerAtlas(), roughness: 0.92, side: THREE.DoubleSide }));
+    banM.userData.ownTexture = banM.map;
+    this.banners = [];
+    let bi = 0;
+    for (const d of [chD[0], CROSS_D, chD[1]]) for (const s of [-1, 1]) {
+      const piv = new THREE.Group();
+      piv.position.set(s * 3.3, HA - 0.62, Z(d));
+      const b = new THREE.Mesh(atlasPlane(1.6, 6.4, bi, BANNERS.length, 0, 1), banM);
+      b.position.y = -3.2;
+      b.rotation.y = s * 0.25;   // turned a little toward the middle of the hall
+      piv.add(b);
+      addMesh(a, boxG(1.75, 0.06, 0.06, 1), brass, s * 3.3, HA - 0.65, Z(d), NC);
+      grp.add(piv);
+      this.banners.push(piv);
+      bi++;
+    }
+    // A giant fossil centipede cast (eight metres, its body in an S) on steel cables over the crossing.
+    const bone = this.own(new THREE.MeshPhysicalMaterial({ color: 0xcdbf9f, roughness: 0.72, metalness: 0, sheen: 0.25, sheenColor: new THREE.Color(0xfff1d0) }));
+    const sk = buildSpecimen('centipede', {}, 2);
+    sk.children.filter((m) => m.userData.hair).forEach((m) => { sk.remove(m); m.geometry.dispose(); });
+    sk.traverse((m) => { if (m.isMesh) { m.material = bone; m.castShadow = false; } });
+    const fit = new THREE.Box3().setFromObject(sk);
+    sk.scale.setScalar(8 / Math.max(0.01, fit.max.z - fit.min.z));
+    sk.position.set(0, 11.2, Z(CROSS_D));
+    sk.rotation.set(0.05, 0.14, 0.04);
+    a.add(sk);
+    const cableG = simple('atrCable', () => new THREE.CylinderGeometry(0.012, 0.012, 1, 6));
+    for (const [x, dd] of [[-0.5, -2.6], [0.5, -2.6], [-0.5, 2.6], [0.5, 2.6]]) {
+      const c = addMesh(a, cableG, iron, x, (HA - 0.6 + 11.6) / 2, Z(CROSS_D + dd), NC);
+      c.scale.y = HA - 0.6 - 11.6;
+    }
+    // Two vitrines flanking the bronze centrepiece: a fossil trilobite and a horseshoe crab cast.
+    const glassM = M.glass(0xe8f6ff, 0.12);
+    [[-1, 'trilobite', bone], [1, 'horseshoe', M.bronze()]].forEach(([s, kind, mat]) => {
+      const x = s * 3.0, z = Z(CROSS_D);
+      addMesh(a, boxG(0.95, 0.9, 1.35, 1), stone, x, 0.45, z);
+      addMesh(a, boxG(0.99, 0.05, 1.39, 1), gold, x, 0.925, z, NC);
+      addMesh(a, boxG(0.9, 0.04, 1.3, 1), M.velvet(0x2a0a10), x, 0.97, z, NC);
+      addMesh(a, boxG(0.88, 0.95, 1.28, 1), glassM, x, 1.47, z, NC);
+      for (const ex of [-1, 1]) for (const ez of [-1, 1]) addMesh(a, boxG(0.03, 0.95, 0.03, 1), brass, x + ex * 0.44, 1.47, z + ez * 0.64, NC);
+      const sp = buildSpecimen(kind, {}, 1);
+      sp.children.filter((m) => m.userData.hair).forEach((m) => { sp.remove(m); m.geometry.dispose(); });
+      sp.traverse((m) => { if (m.isMesh) { m.material = mat; m.castShadow = false; } });
+      const bb = new THREE.Box3().setFromObject(sp);
+      sp.scale.setScalar(Math.min(0.7 / Math.max(0.01, bb.max.x - bb.min.x), 1.0 / Math.max(0.01, bb.max.z - bb.min.z), 0.5 / Math.max(0.01, bb.max.y - bb.min.y)));
+      sp.position.set(x, 1.0, z);
+      sp.rotation.y = s * 0.5;
+      a.add(sp);
+      this.colliders.push(box(x - 0.5, x + 0.5, z - 0.7, z + 0.7));
+    });
+  }
+
+  // Section 0: the iron gate between the vestibule and the atrium. It starts raised (the film flies through
+  // it) and drops when the tremor at the end of the film shakes it loose. Its lever is high on the wall
+  // beside it, out of reach of a hand: only the right gauntlet's cable can drag it down.
+  _buildGate(a) {
+    const grp = this.group, zg = this.Z(ST) + 0.2, iron = M.metal(0x1d2024, 0.45), brass = M.brass();
+    const W2 = CX + 0.12, GH = H - 0.05;
+    const src = new THREE.Group();
+    const barG = new THREE.CylinderGeometry(0.028, 0.028, GH, 8);
+    const spikeG = new THREE.ConeGeometry(0.045, 0.2, 8).rotateX(Math.PI);
+    const n = Math.round((2 * W2) / 0.24);
+    for (let i = 0; i <= n; i++) {
+      const x = -W2 + (i / n) * 2 * W2;
+      src.add(part(barG, iron, x, GH / 2, 0, 1, 1, 1), part(spikeG, iron, x, -0.08, 0, 1, 1, 1));
+    }
+    const bandG = new THREE.BoxGeometry(2 * W2 + 0.1, 0.1, 0.07);
+    for (const y of [0.18, 2.3, 4.5, 6.7, GH - 0.12]) src.add(part(bandG, iron, 0, y, 0, 1, 1, 1));
+    // Medallion: a brass ring with an eight-legged emblem.
+    const medal = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.05, 10, 40), brass);
+    medal.position.set(0, 4.5, 0.06);
+    src.add(medal);
+    const spokeG = new THREE.BoxGeometry(1.0, 0.045, 0.04);
+    for (let k = 0; k < 4; k++) { const sp = part(spokeG, brass, 0, 4.5, 0.06, 1, 1, 1); sp.rotation.z = (k * Math.PI) / 4; src.add(sp); }
+    src.add(part(new THREE.SphereGeometry(0.16, 16, 12), brass, 0, 4.5, 0.08, 1, 1, 0.6));
+    src.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    const g = new THREE.Group();
+    g.add(bakeStatic(src));
+    g.position.set(0, GH + 0.2, zg);
+    grp.add(g);
+    // Guide channels on the wall ends (static).
+    for (const s of [-1, 1]) addMesh(a, boxG(0.16, H, 0.14, 1), iron, s * (CX + 0.1), H / 2, zg, NC);
+    this.gate = { g, y: GH + 0.2, top: GH + 0.2, mode: 'up', t: 1, v: 0, closed: false, collider: box(-W2, W2, zg - 0.14, zg + 0.14, { wall: true }) };
+    // Lever: on the vestibule face of the stair-hall end wall, left of the gate, 6.4 m up. Backplate,
+    // brass quadrant, pivot hub; the arm swings out toward you and down (rotation about x).
+    const lx = -(CX + 1.6), ly = H - 2.6, lz = this.Z(ST) + 0.06;
+    addMesh(a, boxG(0.72, 1.4, 0.06, 1), iron, lx, ly, lz, NC);
+    const quad = addMesh(a, simple('leverQuad', () => new THREE.TorusGeometry(0.62, 0.02, 6, 28, 1.9)), brass, lx + 0.06, ly, lz + 0.14, NC);
+    quad.rotation.set(0, Math.PI / 2, Math.PI / 2);
+    addMesh(a, simple('leverHub', () => new THREE.CylinderGeometry(0.08, 0.08, 0.2, 16).rotateZ(Math.PI / 2)), iron, lx, ly, lz + 0.14, NC);
+    const arm = new THREE.Group();
+    arm.position.set(lx, ly, lz + 0.14);
+    const red = this.own(new THREE.MeshStandardMaterial({ color: 0x8a1410, roughness: 0.45, metalness: 0.2 }));
+    arm.add(part(UNIT.box, iron, 0, 0.42, 0, 0.06, 0.84, 0.06));
+    const gripM = new THREE.Mesh(simple('leverGrip', () => new THREE.CylinderGeometry(0.045, 0.045, 0.26, 14).rotateZ(Math.PI / 2)), red);
+    gripM.position.y = 0.86;
+    const ringM = new THREE.Mesh(simple('leverRing', () => new THREE.TorusGeometry(0.09, 0.018, 8, 20)), brass);
+    ringM.position.set(0, 0.98, 0); ringM.rotation.y = Math.PI / 2;
+    gripM.userData.sharedGeo = true; ringM.userData.sharedGeo = true;   // cached geometry: never disposed
+    arm.add(gripM, ringM);
+    grp.add(arm);
+    this.leverLamp = this.own(ownGlow(0x40ff80, 2.4));
+    addMesh(grp, simple('leverLamp', () => new THREE.SphereGeometry(0.06, 12, 8)), this.leverLamp, lx + 0.5, ly + 0.55, lz + 0.08, NC);
+    const lever = {
+      room: this, k: 1, done: true, arm,
+      // Handle position at progress k (0 = up, 1 = pulled down toward you).
+      grip: (k, out) => { const th = k * 1.9; return out.set(lx, ly + Math.cos(th) * 0.98, lz + 0.14 + Math.sin(th) * 0.98); },
+      set: (k) => { lever.k = k; arm.rotation.x = k * 1.9; },
+    };
+    lever.set(1);
+    this.lever = lever;
+    const hit = addMesh(grp, geo().anchorHit, hitMat, lx, ly + 0.45, lz + 0.35, NC);
+    hit.userData.lever = lever;
+    this.levers.push(hit);
+  }
+  // The tremor shakes the gate loose: it falls in its grooves, the lever snaps back up, its lamp goes red.
+  dropGate() {
+    const G = this.gate;
+    if (!G || G.closed) return false;
+    G.mode = 'down'; G.y = 0; G.g.position.y = 0;
+    G.closed = true;
+    this.colliders.push(G.collider);
+    this.lever.done = false; this.lever.set(0);
+    this.leverLamp.emissive.setHex(0xff2a1a);
+    return true;
+  }
+  // Lever pulled: the counterweights drop and the gate grinds up into the ceiling.
+  openGate() {
+    const G = this.gate;
+    if (!G || G.mode !== 'down') return false;
+    G.mode = 'rise'; G.t = 0;
+    this.leverLamp.emissive.setHex(0x40ff80);
+    return true;
+  }
+  get gateClosed() { return !!this.gate?.closed; }
+  _updateAtrium(dt, t) {
+    const G = this.gate;
+    if (G && G.mode === 'rise') {
+      G.t = Math.min(1, G.t + dt / 3.2);
+      const k = G.t < 0.5 ? 4 * G.t * G.t * G.t : 1 - Math.pow(-2 * G.t + 2, 3) / 2;
+      G.y = G.top * k;
+      G.g.position.y = G.y;
+      if (G.closed && G.y > 2.4) {
+        G.closed = false;
+        const i = this.colliders.indexOf(G.collider);
+        if (i >= 0) this.colliders.splice(i, 1);
+      }
+      if (G.t >= 1) G.mode = 'up';
+    }
+    if (this.banners) this.banners.forEach((b, i) => { b.rotation.y = Math.sin(t * 0.37 + i * 1.7) * 0.05; b.rotation.z = Math.sin(t * 0.29 + i) * 0.012; });
+  }
 
   // Hook anchor: a steel cross-beam over the balustrade with a hanging ring in an electromagnetic clamp
   // (red lamp = locked until the key is taken).
@@ -1874,6 +2272,7 @@ class Room {
     const tc = this.toolCase;
     if (tc?.open && tc.t < 1) { tc.t = Math.min(1, tc.t + dt / 0.6); tc.lid.rotation.x = -1.95 * easeOutCubic(tc.t); }
     updateServiceDoor(this.serviceDoor, dt);
+    if (this.first) this._updateAtrium(dt, t);
   }
 
   dispose() {
@@ -2267,8 +2666,10 @@ export class Gallery {
     set(3, V(TERMINAL[0], H - 0.4, tz + 2.2), V(TERMINAL[0], UP + 1.2, tz), 22, 0.4, 0xffd8a0);
     set(4, V(0, H - 0.4, r.z1 + 3.0), V(0, UP + 1.4, r.z1), 32, 0.5, 0xcfe0ff);
     this.aimKeySpot(r);
-    // Spot 6: the bronze centrepiece at the crossing, from high in the clerestory.
-    set(6, V(0, H - 0.4, Z(r.L.CROSS_D - 4.5)), V(0, 1.3, Z(r.L.CROSS_D)), 34, 0.36, 0xffe8c8);
+    // Spot 6: the bronze centrepiece at the crossing, from high in the clerestory (in the atrium: a cold
+    // moonbeam through the skylight, its shaft crossing the whole height of the hall).
+    if (r.first) { set(6, V(0, HA - 0.6, Z(r.L.CROSS_D - 3.2)), V(0, 1.3, Z(r.L.CROSS_D)), 120, 0.34, 0xcfdcff); this.spots[6].distance = 26; }
+    else set(6, V(0, H - 0.4, Z(r.L.CROSS_D - 4.5)), V(0, 1.3, Z(r.L.CROSS_D)), 34, 0.36, 0xffe8c8);
     this.alarm.position.set(0, H - 0.6, Z(MZ + 3));
   }
   // Spot 5: a dim pool at the far end of the nave while the key is hidden or waiting in its open drawer
@@ -2384,6 +2785,7 @@ export class Gallery {
   }
   hits() { const r = this.rooms.get(this.current); return r ? r.hits : []; }
   anchors() { const r = this.rooms.get(this.current); return r ? r.anchors : []; }
+  levers() { const r = this.rooms.get(this.current); return r?.levers || []; }
   updatePCs(n, total) { this.rooms.forEach((r) => r.updatePCs?.(n, total)); }
 
   // Only the current section (+ the previous one while it is torn down, + the next one once its door
@@ -2422,4 +2824,4 @@ export class Gallery {
   }
 }
 
-export const LAYOUT = { TERMINAL, KEY_D, ANCHOR, LANDING_D, MZ, MZF, ST, LAND, CX, GX, OX, RXC, CROSS_D: L0.CROSS_D, UP, AH, AD, COLS, HS };
+export const LAYOUT = { TERMINAL, KEY_D, ANCHOR, LANDING_D, MZ, MZF, ST, LAND, CX, GX, OX, RXC, CROSS_D: L0.CROSS_D, UP, AH, AD, COLS, HS, HA, WK, HG };

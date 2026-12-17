@@ -18,7 +18,7 @@ import { Audio } from './audio.js';
 import { FX } from './fx.js';
 import { UI } from './ui.js';
 import { ViewModel } from './viewmodel.js';
-import { Grapple } from './hook.js';
+import { Grapple, Reach } from './hook.js';
 import { Teacher } from './teacher.js';
 import { Preview } from './preview.js';
 import { Feed } from './cctv.js';
@@ -51,7 +51,8 @@ const monster = new Monster(engine.scene);
 const player = new Player(engine.camera, input, audio);
 const vm = new ViewModel();                       // first-person hands: dissection knife + hook launcher
 engine.setOverlay(vm.scene, vm.camera);
-const grapple = new Grapple(engine.scene, vm, audio);
+const grapple = new Grapple(engine.scene, vm, audio);   // right gauntlet: the hand on its cable (rings, levers)
+const reach = new Reach(engine.scene, vm, audio);       // left gauntlet: the hand that fetches what you click
 const teacher = new Teacher(engine.scene, gallery.lantern);
 let preview = null;                               // PC 3D viewer (second renderer, created on first use)
 const feed = new Feed(engine.renderer);           // CCTV: the security room, drawn as a picture-in-picture
@@ -135,7 +136,8 @@ const curRoom = () => gallery.room(S.room);
 const raycaster = new THREE.Raycaster();
 const center = new THREE.Vector2(0, 0);
 const _fwd = new THREE.Vector3(), _toM = new THREE.Vector3(), _right = new THREE.Vector3(), _pp = new THREE.Vector3();
-let hover = null, aimAnchor = null;
+let hover = null, aimAnchor = null, aimLever = null;
+const hoverPoint = new THREE.Vector3();
 
 function colliders() {
   const c = gallery.colliders();
@@ -151,12 +153,12 @@ function objectives() {
   if (S.room > COUNT || S.cine) { ui.setObjectives([{ text: 'ابتعد عن المعرض المنهار!', state: 'active' }]); return; }
   if (S.room === COUNT) {
     if (S.fight?.sac && S.arena === 'fight') {
-      ui.setObjectives([{ text: `${TEACHER} يشتّت الوحش!`, state: 'active' }, { text: 'اطعن صدره المكشوف بالسكين الآن', state: 'active' }]);
+      ui.setObjectives([{ text: `${TEACHER} يشتّت الوحش!`, state: 'active' }, { text: 'اطعن صدره المكشوف بالمشرط الآن', state: 'active' }]);
       return;
     }
     const list = {
       intro: [{ text: `استمع إلى ${TEACHER} عبر الكاميرات`, state: 'active' }],
-      fight: [{ text: 'اهزم المفصلي العملاق', state: 'active' }, { text: 'اطعن الأغشية بين حلقاته بالسكين', state: '' }, { text: 'اضربه لحظة انقضاضه لتصدّه', state: '' }, gallery.arena?.anchors?.length ? { text: 'الزر الأيمن: الخطاف نحو حلقات الأعمدة', state: '' } : { text: 'احذر: الأعمدة الحاملة تتحطم', state: '' }],
+      fight: [{ text: 'اهزم المفصلي العملاق', state: 'active' }, { text: 'اطعن الأغشية بين حلقاته بالمشرط', state: '' }, { text: 'اضربه لحظة انقضاضه لتصدّه', state: '' }, gallery.arena?.anchors?.length ? { text: 'الزر الأيمن: الخطاف نحو حلقات الأعمدة', state: '' } : { text: 'الأعمدة المساعدة تتحطم: أنهِ القتال', state: '' }],
       death: [{ text: 'المعرض ينهار…', state: 'active' }],
       escape: [{ text: 'اخرج من باب المَخرج!', state: 'active' }],
     }[S.arena] || [];
@@ -164,21 +166,15 @@ function objectives() {
     return;
   }
   const r = curRoom(); if (!r) return;
-  if (S.prowl) {
-    ui.setObjectives([
-      { text: S.prowl.mode === 'hunt' ? 'رآك! اهرب واكسر خط نظره ثم اختبئ' : 'لا تدعه يراك: انخفض (Ctrl) وأطفئ الكشاف (Q)', state: 'active' },
-      { text: 'لا تركض… اختبئ خلف العوائق أو داخل غرفة مخفية', state: 'active' },
-      { text: 'انتظر حتى يعود إلى جحره', state: '' },
-    ]);
-    return;
-  }
   const v = r.viewedCount, n = r.exhibits.length, keyTaken = r.keyState === 'taken', solved = r.quizState === 'solved';
   const found = r.hidden.filter((h) => h.found).length, all = r.hidden.length;
+  const gate = r.gate && (r.gateClosed || S.msg.gate) ? [{ text: 'افتح بوابة القاعة: اسحب رافعتها العالية باليد اليمنى (الزر الأيمن)', state: r.gateClosed ? 'active' : 'done' }] : [];
   ui.setObjectives([
-    { text: `🔦 ابحث عن الغرف المخفية في الممر (${toAr(found)}/${toAr(all)})`, state: found === all ? 'done' : S.upper ? '' : 'active' },
+    ...gate,
+    { text: `🔦 ابحث عن الغرف المخفية في ${r.first ? 'القاعة' : 'الممر'} (${toAr(found)}/${toAr(all)})`, state: found === all ? 'done' : S.upper || r.gateClosed ? '' : 'active' },
     { text: `شرّح العينات واقرأ شروحاتها (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
     { text: r.keyState === 'hidden' ? 'اقرأ كل الشروح ليتحرر قفل المفتاح' : 'ابحث بنفسك عن الدرج المفتوح في خزائن الغرف وخذ المفتاح', state: keyTaken ? 'done' : v === n ? 'active' : '' },
-    { text: 'صوّب الخطاف نحو الحلقة المعلقة واضغط الزر الأيمن', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
+    { text: 'أطلق يدك اليمنى نحو الحلقة المعلقة (الزر الأيمن)', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
     { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : S.upper ? 'active' : '' },
     { text: r.last ? 'اعبر الباب إلى القاعة الكبرى' : 'اعبر الباب إلى الممر التالي', state: solved ? 'active' : '' },
   ]);
@@ -252,7 +248,8 @@ function tip(i) {
 // ---------- CCTV: the watching camera, the feed window, the speaker ----------
 function camLabel() {
   const n = toAr((irI >= 0 ? irI : gallery.rig()?.active ?? 0) + 1);
-  return S.room >= COUNT ? `القاعة الكبرى · كاميرا ${n}` : `الممر ${toAr(String(Math.max(0, S.room) + 1).padStart(2, '0'))} · كاميرا ${n}`;
+  if (S.room >= COUNT) return `القاعة الكبرى · كاميرا ${n}`;
+  return S.room <= 0 ? `القاعة المركزية · كاميرا ${n}` : `الممر ${toAr(String(S.room + 1).padStart(2, '0'))} · كاميرا ${n}`;
 }
 function camPan() {
   const c = gallery.rig()?.activeCam; if (!c) return 0;
@@ -321,7 +318,7 @@ async function boot() {
   gallery.updatePCs(0, ui.allExhibits.length);
   player.spawn(0, -2.5, 0);
   // Compile everything that appears later (sky, shafts, monster, teacher, hook, hands) now: no first-use hitches.
-  const hidden = [atmos.sky, ...atmos.shafts, monster.root, teacher.root, grapple.rope, grapple.head].filter((o) => !o.visible);
+  const hidden = [atmos.sky, ...atmos.shafts, monster.root, teacher.root, grapple.rope, grapple.head, reach.cable.mesh, reach.head].filter((o) => !o.visible);
   hidden.forEach((o) => { o.visible = true; });
   vm.root.visible = true; vm.scene.visible = true;
   try {
@@ -342,6 +339,7 @@ function resetWorld() {
   monster.hide();
   teacher.show(false);
   grapple.cancel(player);
+  reach.snap();
   vm.hide();
   stopTalk();
   audio.alarmStop();
@@ -457,6 +455,7 @@ function giveTools() {
 }
 function endIntro() {
   ui.message(STORY.messages.intro, true);
+  ui.message(STORY.messages.prowl, true);
   S.hunt.next = S.hunt.t + 35;
   S.dreadT = 25 + Math.random() * 15;
   objectives();
@@ -464,20 +463,22 @@ function endIntro() {
 
 // ---------- Entry cinematic ----------
 // The first time you are inside, a film camera (never the player's body: no hands, no shadow, no model)
-// drifts through the gallery in five shots: the hall opening up, a crane over the bronze statue at the
-// crossing, a dark aisle where the hidden rooms are, the way up to the only door, and then the danger: the
-// lights fail and something enormous crosses the far end of the hall. Left click skips it (after 1 s).
+// drifts through the central atrium in five shots: the hall opening up, a crane from the bronze statue up
+// past the walkways to the suspended fossil and the skylight, a dark aisle where the hidden rooms are, the
+// way up to the only door, and then the danger: the lights fail and something enormous crawls along the
+// high walkway past the sealed wing doors. As the film fades out, the tremor drops the atrium gate.
+// Left click skips it (after 1 s).
 const _cl = new THREE.Vector3();
 function startEntryCine() {
   const r = gallery.room(0); if (!r || S.intro) return;
   const Z = (d) => r.Z(d), C = r.L.CROSS_D, MZ = LAYOUT.MZ, ST = LAYOUT.ST, A = LAYOUT.ANCHOR;
   const shots = [
     { dur: 3.4, cap: 'معرض المفصليات · منتصف الليل', p0: V3(0, 1.65, Z(1.4)), p1: V3(0, 2.5, Z(ST + 2.2)), l0: V3(0, 1.8, Z(14)), l1: V3(0, 3.0, Z(C)), f0: 60, f1: 54 },
-    { dur: 3.8, cap: 'القاعة الكبرى', p0: V3(-3.0, 2.3, Z(C - 5.5)), p1: V3(2.8, 6.4, Z(C + 1.8)), l0: V3(0, 1.9, Z(C)), l1: V3(0, 1.5, Z(C)), f0: 50, f1: 58 },
+    { dur: 4.2, cap: 'القاعة المركزية', p0: V3(-2.4, 1.8, Z(C - 6.5)), p1: V3(1.6, 8.6, Z(C - 3.2)), l0: V3(0, 2.0, Z(C)), l1: V3(0, 11.2, Z(C + 1.5)), f0: 52, f1: 62 },
     { dur: 3.6, cap: 'الأروقة الجانبية… حيث تختبئ الغرف', p0: V3(-5.5, 1.55, Z(C + 3.4)), p1: V3(-5.5, 1.7, Z(MZ - 4.6)), l0: V3(-5.4, 1.45, Z(C + 10)), l1: V3(-5.6, 1.5, Z(MZ + 2)), f0: 56, f1: 52,
       tick: (t) => { gallery.flicker = t > 2.3 && t < 3.0 ? 0.55 : 0; } },
-    { dur: 3.2, cap: 'الطابق العلوي: الباب الوحيد إلى الأمام', p0: V3(0.9, 1.5, Z(MZ - 7.8)), p1: V3(0.3, 2.1, Z(MZ - 3.8)), l0: V3(0, 5.2, Z(MZ)), l1: V3(0, A.y, Z(A.d)), f0: 58, f1: 48 },
-    { dur: 3.9, cap: '…ولستَ وحدك هنا', p0: V3(-1.2, 1.75, Z(C + 4.6)), p1: V3(-0.9, 1.6, Z(C + 3.4)), l0: V3(0, 1.6, Z(MZ - 2.6)), l1: V3(0.7, 1.4, Z(MZ - 2.6)), f0: 50, f1: 44,
+    { dur: 3.2, cap: 'الطابق العلوي: الباب الوحيد إلى الأجنحة', p0: V3(0.9, 1.5, Z(MZ - 7.8)), p1: V3(0.3, 2.1, Z(MZ - 3.8)), l0: V3(0, 5.2, Z(MZ)), l1: V3(0, A.y, Z(A.d)), f0: 58, f1: 48 },
+    { dur: 4.2, cap: '…ولستَ وحدك هنا', p0: V3(1.6, 1.5, Z(C + 3.0)), p1: V3(1.2, 1.4, Z(C + 1.8)), l0: V3(-5.4, LAYOUT.WK + 1.5, Z(C + 8)), l1: V3(-5.4, LAYOUT.WK + 1.3, Z(C + 1.5)), f0: 52, f1: 44,
       start: () => cineMonster(r), tick: (t, dt) => cineDanger(t, dt) },
   ];
   S.intro = {
@@ -486,6 +487,7 @@ function startEntryCine() {
   };
   player.enabled = false;
   grapple.cancel(player);
+  reach.snap();
   vm.hide();
   stopTalk();
   ui.letterbox(true); ui.hint(null); ui.subtitle(null);
@@ -509,11 +511,13 @@ function updateEntryCine(dt) {
   sh.tick?.(lt, dt);
   if (I.t >= I.total - 0.35) endEntryCine();
 }
-// Last shot: it crosses the far end of the hall at a walk, unaware, while the lights fail.
+// Last shot: it crawls along the left walkway high above the hall, unaware, while the lights fail.
 function cineMonster(r) {
-  const z = r.Z(LAYOUT.MZ - 2.6);
-  monster.spawn(V3(-3.6, 0, z), V3(1, 0, 0));
-  monster.prowl([V3(9, 0, z)], V3(9, 0, z), 0);
+  const x = -(LAYOUT.CX + LAYOUT.GX) / 2 - 0.15, y = LAYOUT.WK;
+  const C = r.L.CROSS_D, from = V3(x, y, r.Z(C + 8.5)), to = V3(x, y, r.Z(LAYOUT.ST + 3));
+  monster.groundAt = () => y;
+  monster.spawn(from, V3(0, 0, 1));
+  monster.prowl([to], to, 0);
   S.cue = newCues();
 }
 function cineDanger(t, dt) {
@@ -521,7 +525,7 @@ function cineDanger(t, dt) {
   gallery.flicker = t < 0.5 ? 0 : t < 1.2 ? 0.85 : 0.62 + 0.3 * Math.sin(t * 13);
   if (!I.roar && t > 1.0) { I.roar = true; audio.rumble(0.6, 1.6); setTimeout(() => { if (S.intro === I) audio.roar(0.7); }, 300); }
   if (monster.state !== 'hidden') {
-    const dist = monster.update(dt, player.pos, colliders(), null);
+    const dist = monster.update(dt, player.pos, [], null);   // up on the walkway: nothing to steer around
     monster.events.length = 0;
     cues(dt, dist);
   }
@@ -534,9 +538,19 @@ function endEntryCine() {
     if (S.intro !== I) return;
     S.intro = null;
     monster.hide();
+    monster.groundAt = groundAt;
     gallery.flicker = 0;
-    player.pos.set(I.home.x, 0, I.home.z);
-    player.placeFeet(groundAt(I.home.x, I.home.z));
+    // The tremor shakes the atrium gate loose: it falls in its grooves while the screen is black.
+    const r0 = gallery.room(0);
+    if (r0?.dropGate()) {
+      audio.gateDrop();
+      fx.puff(0, 0.3, r0.Z(LAYOUT.ST) + 0.2, 40, 1.6);
+      setTimeout(() => { if (S.phase === 'play') player.addTrauma(0.4); }, 420);
+      objectives();
+    }
+    const hz = r0 ? Math.max(I.home.z, r0.Z(LAYOUT.ST - 1.4)) : I.home.z;   // always on the vestibule side
+    player.pos.set(I.home.x, 0, hz);
+    player.placeFeet(groundAt(I.home.x, hz));
     player.setLook(I.home.yaw, 0);
     player.trauma = 0;
     player.enabled = S.phase === 'play';
@@ -766,6 +780,37 @@ function fireHook(hit) {
     objectives();
   };
 }
+// Left hand: it flies out on its cable to what you clicked (a key, a drawer, a curtain, a terminal, a PC,
+// a door), the action happens as its fingers close, then it reels back onto the bracer. A dissection stays
+// in the hand: the scalpel slides out of the bracer instead.
+function useLeftHand() {
+  const obj = hover, it = obj.userData.interact;
+  if (!S.hasTools || it.type === 'exhibit') { interact(); return; }
+  if (reach.active) return;
+  const carry = it.type === 'key' && it.room.keyState === 'shown';
+  reach.go(hoverPoint, engine.camera, () => {
+    if (S.phase !== 'play' || ui.modal) return;
+    hover = obj;
+    interact();
+    if (ui.modal) reach.snap();        // a panel opened: the hand is already back behind it
+  }, { carry });
+}
+// Right hand on the atrium lever: the claw flies to the handle, the cable snaps taut and drags it down;
+// the counterweights drop and the gate grinds up into the ceiling.
+function pullLever(obj) {
+  const L = obj.userData.lever;
+  if (L.done) return;
+  grapple.tug(L, engine.camera, () => leverPulled(L));
+}
+function leverPulled(L) {
+  const r = L.room;
+  if (!r.openGate()) return;
+  audio.gateRise(); audio.rumble(0.35, 2.6);
+  player.addTrauma(0.14);
+  fx.puff(0, 0.4, r.Z(LAYOUT.ST) + 0.2, 26, 1.4);
+  if (!S.msg.gate) { S.msg.gate = true; say([STORY.gateOpen]); }
+  objectives();
+}
 function openQuiz(r) {
   if (r.quizState === 'solved') { ui.toast('تم حل أسئلة هذا الباب. اعبر الباب!'); return; }
   audio.click();
@@ -920,8 +965,7 @@ function startProwl(r) {
   audio.rumble(0.45, 2.4); audio.crack(0);
   player.addTrauma(0.12);
   gallery.flicker = 0.5;
-  talk(STORY.prowl.warn, { via: 'cctv', skip: false, urgent: true, onLine: (i) => { if (i === 1) spawnProwler(); } });
-  ui.message(STORY.messages.prowl, true);
+  talk(STORY.prowl.warn, { via: 'cctv', skip: false, onLine: (i) => { if (i === 1) spawnProwler(); } });
   objectives();
 }
 function spawnProwler() {
@@ -1001,7 +1045,7 @@ function updateProwl(dt) {
       if (P.mode !== 'suspect') {
         P.mode = 'suspect';
         audio.growl(0.45, prowlPan());
-        if (!S.talk) talk([{ text: STORY.prowl.suspect[P.said++ % STORY.prowl.suspect.length], dur: 2.2 }], { via: 'cctv', skip: false, urgent: true });
+        if (!S.talk) talk([{ text: STORY.prowl.suspect[P.said++ % STORY.prowl.suspect.length], dur: 1.8 }], { via: 'cctv', skip: false });
       }
       monster.investigate(P.last);
     } else if (P.mode === 'suspect' && P.aware < STEALTH.SUSPECT * 0.6) P.mode = 'calm';
@@ -1024,7 +1068,6 @@ function huntPlayer(P) {
   ui.chase(true); ui.flash(0.12);
   adrenaline();
   stopTalk();
-  talk([STORY.prowl.hunt], { via: 'cctv', skip: false, urgent: true });
   objectives();
 }
 // The prowl is over: it went back into its hole (or the corridor moved on).
@@ -1480,6 +1523,7 @@ function startOutro() {
   audio.alarmStop(); audio.bigCollapse(9.5); audio.setProximity(0);
   stopTalk();
   ui.letterbox(true); ui.subtitle(null); ui.hint(null); ui.chase(false);
+  grapple.cancel(player); reach.snap();
   vm.hide();
   if (player.flashOn) { player.toggleFlash(); ui.chips(false, S.xray); }
   player.enabled = false;
@@ -1537,6 +1581,7 @@ function die() {
   S.stats.deaths++;
   player.enabled = false;
   grapple.cancel(player);
+  reach.snap();
   stopTalk(); S.pending = null;
   audio.alarmStop(); audio.roar(1); audio.setTension(0); audio.setProximity(0); audio.slowmo(false);
   ui.tension(0); ui.chase(false); ui.flash(0.8);
@@ -1622,44 +1667,55 @@ function hintFor(it) {
   switch (it.type) {
     case 'exhibit': {
       const ex = it.exhibit, ok = ex.viewed ? ' ✓' : '';
-      return it.board ? `📋 اقرأ الشرح: ${ex.def.name}${ok}` : `${ex.dissectable ? '🔪 شرّح' : '🖱️ افحص'}: ${ex.def.name}${ok}`;
+      return it.board ? `📋 اقرأ الشرح: ${ex.def.name}${ok}` : `${ex.dissectable ? '🔪 شرّح بمشرط اليد اليسرى' : '🖐️ افحص'}: ${ex.def.name}${ok}`;
     }
-    case 'key': return it.room.keyState === 'shown' ? '🔑 خذ المفتاح' : it.room.keyState === 'taken' ? null : '🗄️ خزانة عينات · أدراجها مقفلة';
+    case 'key': return it.room.keyState === 'shown' ? '🖐️ مدّ يدك اليسرى وخذ المفتاح' : it.room.keyState === 'taken' ? null : '🗄️ خزانة عينات · أدراجها مقفلة';
     case 'cabinet': return '🗄️ خزانة عينات · أدراجها مقفلة';
-    case 'terminal': return it.room.quizState === 'solved' ? '✔ تم الحل' : '🖱️ لوحة أسئلة الباب';
-    case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : '🖱️ أجب عن أسئلة اللوحة لفتح الباب';
+    case 'terminal': return it.room.quizState === 'solved' ? '✔ تم الحل' : '🖐️ لوحة أسئلة الباب';
+    case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : '🖐️ أجب عن أسئلة اللوحة لفتح الباب';
     case 'pc': return '🖥️ قاعدة بيانات المفصليات';
     case 'secret': return {
-      curtain: '🔦 الستارة تتحرك… خلفها فراغ. انقر لإزاحتها',
-      painting: '🔦 اللوحة ليست مثبتة بالجدار… انقر لدفعها',
-      shelf: '🔦 آثار جرّ على الأرض… انقر لدفع الخزانة',
+      curtain: '🔦 الستارة تتحرك… خلفها فراغ. أزِحها بيدك اليسرى',
+      painting: '🔦 اللوحة ليست مثبتة بالجدار… ادفعها بيدك اليسرى',
+      shelf: '🔦 آثار جرّ على الأرض… اسحب الخزانة بيدك اليسرى',
     }[it.secret.kind] || null;
     default: return null;
   }
 }
 function updateHover() {
-  hover = null; aimAnchor = null;
+  hover = null; aimAnchor = null; aimLever = null;
   if (!input.locked || ui.modal || S.room < 0 || S.cine || S.pending) { ui.hint(null); return; }
   raycaster.setFromCamera(center, engine.camera);
   raycaster.far = PLAYER.REACH;
   // A disguised entrance only gives itself away under the torch.
   const hit = raycaster.intersectObjects(gallery.hits(), false).find((h) => player.flashOn || h.object.userData.interact?.type !== 'secret');
-  if (hit) { hover = hit.object; ui.hint(hintFor(hover.userData.interact)); return; }
+  if (hit) { hover = hit.object; hoverPoint.copy(hit.point); ui.hint(hintFor(hover.userData.interact)); return; }
   if (S.hasTools && !grapple.active) {
     raycaster.far = HOOK.RANGE;
+    // Right hand: a lever out of reach (the atrium gate).
+    const lh = raycaster.intersectObjects(gallery.levers(), false)[0];
+    if (lh && !lh.object.userData.lever.done) { aimLever = lh.object; ui.hint('🖐️ الزر الأيمن: اسحب الرافعة باليد اليمنى'); return; }
     const ah = raycaster.intersectObjects(gallery.anchors(), false)[0];
     if (ah) {
       const A = ah.object.userData.anchor;
       if (!A.room.arena && S.upper) { ui.hint(null); return; }
       if (!A.ready()) ui.hint('🔒 المرساة مقفلة: خذ المفتاح أولاً');
       else if (!A.canFire(player.pos)) ui.hint('🪝 اقترب من الحلقة');
-      else { aimAnchor = ah.object; ui.hint('🪝 الزر الأيمن لإطلاق الخطاف'); }
+      else { aimAnchor = ah.object; ui.hint('🪝 الزر الأيمن: أطلق اليد اليمنى نحو الحلقة'); }
       return;
     }
   }
   ui.hint(null);
 }
 
+// A lever in the crosshair (right button: the right hand drags it down).
+function leverInSight() {
+  if (!S.hasTools || grapple.active) return null;
+  raycaster.setFromCamera(center, engine.camera);
+  raycaster.far = HOOK.RANGE;
+  const lh = raycaster.intersectObjects(gallery.levers(), false)[0];
+  return lh && !lh.object.userData.lever.done ? lh.object : null;
+}
 // A hook ring in the crosshair, whatever else is closer (right button fires the hook).
 function anchorInSight() {
   if (!S.hasTools || grapple.active) return null;
@@ -1808,6 +1864,7 @@ function updatePlay(dt, t) {
   S.parryCD = Math.max(0, S.parryCD - dt);
   S.tipCD = Math.max(0, S.tipCD - dt);
   grapple.update(dt, player, engine.camera);
+  reach.update(dt, engine.camera);
   if (S.cine) { updateCine(dt); return; }
   if (S.intro) { updateEntryCine(dt); return; }
   player.update(dt, colliders());
@@ -1884,6 +1941,7 @@ engine.renderer.setAnimationLoop(() => {
   vmLight.flashOn = player.flashOn; vmLight.outdoor = !!engine.outdoor;
   vmLight.amb = engine.outdoor ? 1 : ambientAt(player.pos.x, player.pos.z);
   vm.update(dt, t, player, vmLight);
+  grapple.sync(engine.camera); reach.sync(engine.camera);   // cables leave exactly from the drawn nozzles
   gallery.casters = monster.state !== 'hidden' ? monster.segs : null;
   gallery.debris = fx.moving;
   gallery.update(simulate || S.phase === 'title' ? sdt : 0, t, player.pos);
@@ -1903,7 +1961,8 @@ engine.renderer.setAnimationLoop(() => {
 });
 
 // ---------- Input wiring ----------
-// Left button: interact > skip a line > hook (still works on a ring) > knife. Right button: the hook.
+// Left button = the left hand: what is in the crosshair (it flies out on its cable) > skip a line > the
+// scalpel strike. Right button = the right hand: a lever, else an anchor ring.
 // Space: jump. Ctrl: crouch (a toggle). Q torch, X X-ray, F phone, M mute, double Shift: dash (fight).
 input.on('click', () => {
   if (S.phase !== 'play') return;
@@ -1912,21 +1971,22 @@ input.on('click', () => {
   if (!input.locked) { lockPointer(); return; }
   if (S.cine) return;
   if (S.intro) { if (S.intro.t > 1) endEntryCine(); return; }
-  if (hover) { interact(); return; }
-  if (S.talk?.skip && !aimAnchor) { skipLine(); return; }
-  if (aimAnchor) { fireHook(aimAnchor); return; }
+  if (hover) { useLeftHand(); return; }
+  if (S.talk?.skip) { skipLine(); return; }
   knifeSlash();
 });
 let rclickToast = 0;
 input.on('rclick', () => {
   if (S.phase !== 'play' || ui.modal || S.cine || S.intro) return;
   if (!input.locked) { lockPointer(); return; }
+  const lv = aimLever || leverInSight();
+  if (lv) { pullLever(lv); return; }
   const a = aimAnchor || anchorInSight();
   if (a) { fireHook(a); return; }
   if (S.hasTools && !grapple.active) {
     audio.locked();
     const now = performance.now();
-    if (now - rclickToast > 2500) { rclickToast = now; ui.toast('🪝 لا توجد حلقة خطاف في مرمى التصويب', 1500); }
+    if (now - rclickToast > 2500) { rclickToast = now; ui.toast('🪝 لا شيء تمسكه اليد اليمنى في مرمى التصويب', 1500); }
   }
 });
 function togglePhone() {
@@ -2024,6 +2084,7 @@ if (DEBUG) {
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
       voice, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
+      reach, pullLever, leverPulled, useLeftHand, setHover: (o, pt) => { hover = o; if (pt) hoverPoint.copy(pt); },
     },
   });
 }

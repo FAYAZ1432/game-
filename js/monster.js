@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { V, lerp, UNIT, taperTube, lathe, bake, ball, ellipsoid, spike, mesh } from './geo.js';
 import * as M from './materials.js';
-import { MONSTER, PLAYER, FIGHT } from './config.js';
+import { MONSTER, PLAYER, FIGHT, STEALTH } from './config.js';
 import { clamp } from './util.js';
 
 export const MONSTER_LAYER = 1;
@@ -17,6 +17,13 @@ const SIDES = [-1, 1];
 // Final-hall fight states (corridor chases use emerge -> chase -> pinned).
 // lure / grapple: the teacher's sacrifice (it charges him, then holds him in its jaws, rearing up).
 const FIGHT_STATES = new Set(['stalk', 'windup', 'lunge', 'recover', 'stunned', 'lure', 'grapple', 'dying', 'dead']);
+// Corridor prowl (stealth): walks a loop unaware of you; search = comes to look at what it noticed;
+// leave / burrow = back into its hole in the wall.
+const PROWL_STATES = new Set(['prowl', 'search', 'leave', 'burrow']);
+// States in which it is trying to travel (the stuck watchdog runs only then).
+const TRAVEL = new Set(['chase', 'prowl', 'search', 'leave', 'stalk', 'lure', 'recover']);
+// Context steering: candidate headings, as offsets from the goal direction (rad).
+const CAND = [0, 0.22, -0.22, 0.45, -0.45, 0.7, -0.7, 1.0, -1.0, 1.35, -1.35, 1.75, -1.75, 2.2, -2.2, 2.7, -2.7, Math.PI];
 const GAIT = {
   WAVE: 0.13,      // retrograde metachronal wave: phase lag per segment (cycles), left/right in antiphase
   FOOT_Y: 0.02,    // claw tip clearance above the ground
@@ -66,6 +73,15 @@ export class Monster {
     this.eyeLight.position.set(0, -0.15, 1.15); // ahead of the jaws: lights the prey/floor, not its own face
     this.mouthOpen = 0;
     this.groundAt = null; // world height hook (curbs / plaza outdoors), set by main
+    // Navigation: obstacles near the head (rebuilt every update), smoothed ground under each segment
+    // (it climbs over benches, crates, desks and cars), the stuck watchdog and its escape heading.
+    this._near = []; this._nearN = 0;
+    this._gy = new Float32Array(this.N);
+    this._stuck = { t: 0, want: 0, got: 0, n: 0 };
+    this.escapeT = 0; this.escapeDir = 0; this.ghostT = 0; this.lastGoal = 0;
+    // Prowl: waypoint loop, the hole it leaves by, what it is looking at, where it heard / saw you.
+    this.path = null; this.pathI = 0; this.exitPt = V(); this.exitYaw = 0; this.afterEmerge = 'chase';
+    this.searchPt = V(); this._lookP = V(); this.lookT = 0;
     // Rendered spine (chain + undulation) and per-segment frames, preallocated (no per-frame garbage).
     const vecs = () => Array.from({ length: this.N }, () => V());
     this._rp = vecs(); this._hf = vecs(); this._fw = vecs(); this._rt = vecs(); this._up = vecs();
@@ -256,11 +272,16 @@ export class Monster {
     this.stunT = 0; this.slowT = 0; this.confuseT = 0; this.slowK = 1;
     this.opening = false;
     this.rearK = 0; this.down = 0; this.hurtT = 0; this.events.length = 0;
+    this.afterEmerge = 'chase'; this.path = null; this.pathI = 0;
+    this.escapeT = 0; this.ghostT = 0; this.lastGoal = this.heading;
+    this._stuck.t = this._stuck.want = this._stuck.got = 0; this._stuck.n = 0;
+    this.acidT = 0; this.webT = 0; this.webK = 1; this.blindT = 0;
     this.hp = this.maxHp = FIGHT.HP;
     this.mats.shell.emissive.setRGB(0, 0, 0);
     this.turnRate = 0; this.headYaw = 0; this.headPitch = 0; this.flail = 0; this.closeK = 0;
     this.gaitPh = Math.random(); this.wavePh = Math.random() * 6; this.breathPh = 0; this.prevDesired = null;
     for (const a of this.antSt) { a.x = a.y = a.vx = a.vy = 0; }
+    this._nearN = 0;
     this._plant = true; // first pose drops every foot straight onto its neutral foothold
     this._pose(0);
   }
@@ -287,11 +308,61 @@ export class Monster {
     this.lureT = target;
     this.state = 'lure'; this.stateT = 0; this.stunT = 0; this.prevDesired = null;
   }
-  // Returns the remaining health; at 0 the monster thrashes, then dies.
-  hurt(dmg) {
+  // Corridor prowl: right after spawn(), walk `points` (world positions) unaware of you, then leave by
+  // `exit` (in front of its hole) heading `exitYaw` into the wall.
+  prowl(points, exit, exitYaw) {
+    this.path = points; this.pathI = 0;
+    this.exitPt.copy(exit); this.exitYaw = exitYaw;
+    this.afterEmerge = 'prowl';
+  }
+  get prowling() { return PROWL_STATES.has(this.state); }
+  // Something caught its attention: it comes over to look (or keeps looking, at the new spot).
+  investigate(p) {
+    if (this.state !== 'prowl' && this.state !== 'search') return;
+    this.searchPt.set(p.x, 0, p.z);
+    if (this.state !== 'search') { this.state = 'search'; this.stateT = 0; this.lookT = 0; }
+  }
+  // It has seen you: the hunt is on (a normal chase from here).
+  hunt() {
+    if (!this.alive || this.state === 'chase') return;
+    this.state = 'chase'; this.stateT = 0; this.prevDesired = null;
+    this.speed = Math.max(this.speed, MONSTER.START_SPEED);
+  }
+  // Lost sight of you mid-chase: it goes to where it last saw you and searches there (then prowls on).
+  lose(p) {
+    if (this.state !== 'chase') return;
+    this.searchPt.set(p.x, 0, p.z);
+    this.state = 'search'; this.stateT = 0; this.lookT = 0; this.prevDesired = null;
+  }
+  // Lost you (or gave up): back to its hole.
+  leave() {
+    if (!this.alive || this.state === 'leave' || this.state === 'burrow') return;
+    this.state = 'leave'; this.stateT = 0; this.prevDesired = null;
+  }
+  // Line of sight from its eyes to p: walls, columns and tall furniture block it, low obstacles do not
+  // (unless `low`: a crouched player hides behind anything over ~0.7 m, like a crate or a vitrine).
+  sees(p, colliders, low = false) {
+    const h = this.segs[0], ox = h.x, oz = h.z, dx = p.x - ox, dz = p.z - oz;
+    for (const c of colliders) {
+      if (c.soft) continue;
+      if (c.top !== undefined && !(low && c.top >= (p.y || 0) + 0.7)) continue;
+      let t0 = 0, t1 = 1;
+      if (Math.abs(dx) < 1e-6) { if (ox < c.minX || ox > c.maxX) continue; }
+      else { let a = (c.minX - ox) / dx, b = (c.maxX - ox) / dx; if (a > b) { const q = a; a = b; b = q; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) continue; }
+      if (Math.abs(dz) < 1e-6) { if (oz < c.minZ || oz > c.maxZ) continue; }
+      else { let a = (c.minZ - oz) / dz, b = (c.maxZ - oz) / dz; if (a > b) { const q = a; a = b; b = q; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) continue; }
+      return false;
+    }
+    return true;
+  }
+  // Silk (ability): its legs are webbed for t seconds, moving at k of its speed.
+  web(t, k) { this.webT = Math.max(this.webT || 0, t); this.webK = k; }
+  // Returns the remaining health; at 0 the monster thrashes, then dies. quiet: damage over time (acid),
+  // no flinch.
+  hurt(dmg, quiet = false) {
     if (!this.alive) return this.hp;
     this.hp = Math.max(0, this.hp - dmg);
-    this.hurtT = 0.22;
+    if (!quiet) this.hurtT = 0.22;
     if (this.hp <= 0) { this.state = 'dying'; this.stateT = 0; this.speed = Math.min(this.speed, 3); this.events.push('dying'); }
     return this.hp;
   }
@@ -339,11 +410,19 @@ export class Monster {
     const head = this.segs[0];
     const tpx = player.x - head.x, tpz = player.z - head.z;
     const dist = Math.hypot(tpx, tpz);
+    this._gather(colliders);
+    this.ghostT = Math.max(0, this.ghostT - dt);
+    this.webT = Math.max(0, (this.webT || 0) - dt);
+    this.blindT = Math.max(0, (this.blindT || 0) - dt);
+    const webK = this.webT > 0 ? this.webK : 1;
 
     if (this.state === 'emerge') {
       this.speed = 2.2;
       this.turnRate = damp(this.turnRate, 0, 8, dt);
-      if (this.stateT > MONSTER.ROAR_TIME) { this.state = 'chase'; this.speed = MONSTER.START_SPEED; }
+      if (this.stateT > MONSTER.ROAR_TIME) {
+        this.state = this.afterEmerge; this.stateT = 0;
+        this.speed = this.state === 'chase' ? MONSTER.START_SPEED : STEALTH.PROWL_SPEED;
+      }
     } else if (this.state === 'chase') {
       this.stunT = Math.max(0, this.stunT - dt);
       this.slowT = Math.max(0, this.slowT - dt);
@@ -359,22 +438,27 @@ export class Monster {
       }
       let ax = tpx, az = tpz;
       if (vel && dist > 2) { const lead = Math.min(MONSTER.LEAD, dist / Math.max(1, this.speed) * 0.5); ax += vel.x * lead; az += vel.z * lead; }
-      this._steer(dt, Math.atan2(ax, az), MONSTER.TURN * (dist < 4 ? 1.6 : 1) * (this.stunT > 0 ? 0.3 : 1), colliders);
+      this._steer(dt, Math.atan2(ax, az), MONSTER.TURN * (dist < 4 ? 1.6 : 1) * (this.stunT > 0 ? 0.3 : 1), colliders, true, dist);
+    } else if (PROWL_STATES.has(this.state)) {
+      this._prowl(dt, colliders);
     } else if (FIGHT_STATES.has(this.state)) {
       this._fight(dt, player, tpx, tpz, dist, colliders);
     } else if (this.state === 'pinned') {
       this.speed = Math.max(0, this.speed - 12 * dt);
       this.turnRate = damp(this.turnRate, 0, 6, dt);
     }
+    if (this.state === 'hidden') return Infinity;   // burrowed away this frame
 
     if (this.state !== 'pinned' && this.state !== 'dead') {
-      head.x += Math.sin(this.heading) * this.speed * dt;
-      head.z += Math.cos(this.heading) * this.speed * dt;
-      if (this.state === 'chase' || FIGHT_STATES.has(this.state)) {
-        const hit = this._collide(head, 0.55, colliders);
+      const ox = head.x, oz = head.z, v = this.speed * (this.state === 'lunge' ? 1 : webK);
+      head.x += Math.sin(this.heading) * v * dt;
+      head.z += Math.cos(this.heading) * v * dt;
+      if (this.state === 'chase' || FIGHT_STATES.has(this.state) || (PROWL_STATES.has(this.state) && this.state !== 'burrow')) {
+        const hit = this._collide(head, 0.55);
         // A lunge that slams into a column or wall leaves it dazed.
         if (hit && this.state === 'lunge' && this.stateT > 0.12) { this.stun(1.4); this.events.push('crash'); }
       }
+      if (TRAVEL.has(this.state) && this.stunT <= 0) this._watchStuck(dt, ox, oz, v);
     }
     // Follow-the-leader chain: pulled taut behind the head, never telescoping below 72 % spacing.
     const SP = MONSTER.SPACING, MIN = SP * 0.72;
@@ -385,14 +469,147 @@ export class Monster {
       if (l > SP) { _d.multiplyScalar(SP / l); b.x = a.x + _d.x; b.z = a.z + _d.z; }
       else if (l < MIN && l > 1e-5) { _d.multiplyScalar(MIN / l); b.x = a.x + _d.x; b.z = a.z + _d.z; }
     }
-    this._pose(dt, player, dist);
+    if (PROWL_STATES.has(this.state)) this._pose(dt, this._lookP, Math.hypot(this._lookP.x - head.x, this._lookP.z - head.z));
+    else this._pose(dt, player, dist);
     return dist;
   }
 
-  _collide(p, r, colliders) {
-    let hit = false;
+  // Prowl AI: follow the waypoint loop at a slow walk, the head sweeping side to side; search: walk to
+  // what it noticed, stop and look around, then go back to the loop; leave: to the hole; burrow: in.
+  _prowl(dt, colliders) {
+    const head = this.segs[0];
+    if (this.state === 'prowl') {
+      if (!this.path || this.pathI >= this.path.length) { this.leave(); return; }
+      const P = this.path[this.pathI], dx = P.x - head.x, dz = P.z - head.z, dd = Math.hypot(dx, dz);
+      if (dd < 1.4) { this.pathI++; return; }
+      this.speed = damp(this.speed, STEALTH.PROWL_SPEED, 2, dt);
+      this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 0.75, colliders, true, dd);
+      const sweep = this.heading + Math.sin(this.time * 0.55) * 0.9;
+      this._lookP.set(head.x + Math.sin(sweep) * 6, 0, head.z + Math.cos(sweep) * 6);
+    } else if (this.state === 'search') {
+      const dx = this.searchPt.x - head.x, dz = this.searchPt.z - head.z, dd = Math.hypot(dx, dz);
+      this._lookP.copy(this.searchPt);
+      if (dd > 1.8 && this.stateT < 8) {
+        this.speed = damp(this.speed, STEALTH.SEARCH_SPEED, 2.5, dt);
+        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN, colliders, true, dd);
+      } else {
+        // At the spot: stands still, swings its head and fore-body around, sniffing.
+        this.speed = damp(this.speed, 0, 5, dt);
+        this.turnRate = damp(this.turnRate, Math.sin(this.time * 1.4) * 1.1, 3, dt);
+        this.heading += this.turnRate * dt;
+        const a = this.heading + Math.sin(this.time * 1.1) * 1.2;
+        this._lookP.set(head.x + Math.sin(a) * 5, 0, head.z + Math.cos(a) * 5);
+        this.lookT += dt;
+        if (this.lookT > 3.4) { this.state = 'prowl'; this.stateT = 0; this.prevDesired = null; }
+      }
+    } else if (this.state === 'leave') {
+      const dx = this.exitPt.x - head.x, dz = this.exitPt.z - head.z, dd = Math.hypot(dx, dz);
+      this._lookP.set(head.x + Math.sin(this.heading) * 6, 0, head.z + Math.cos(this.heading) * 6);
+      if (dd < 1.3) { this.state = 'burrow'; this.stateT = 0; this.turnRate = 0; return; }
+      this.speed = damp(this.speed, 3.2, 2, dt);
+      this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN, colliders, true, dd);
+    } else if (this.state === 'burrow') {
+      // Squeezes back into its hole: straight into the wall, the body following, then gone.
+      this.heading += wrap(this.exitYaw - this.heading) * Math.min(1, dt * 6);
+      this.speed = damp(this.speed, 2.8, 4, dt);
+      this._lookP.set(head.x + Math.sin(this.heading) * 6, 0, head.z + Math.cos(this.heading) * 6);
+      if (this.stateT > (this.N * MONSTER.SPACING + 1.5) / 2.8) { this.hide(); this.events.push('gone'); }
+    }
+  }
+
+  // ---------- Navigation ----------
+  // Obstacles within reach of the head this frame (steering, collisions, climbing).
+  _gather(colliders) {
+    const h = this.segs[0], R = 9, near = this._near;
+    let n = 0;
     for (const c of colliders) {
-      if (c.soft) continue;
+      if (c.maxX < h.x - R || c.minX > h.x + R || c.maxZ < h.z - R || c.minZ > h.z + R) continue;
+      near[n++] = c;
+    }
+    this._nearN = n;
+  }
+  // Low furniture it simply climbs over (benches, crates, desks, cars): colliders with a top no higher
+  // than MONSTER.CLIMB above the floor they stand on. Walls, doors and the teacher never qualify.
+  _climbable(c) {
+    if (c.top === undefined || c.wall || c.door || c.seal) return false;
+    if (c._climb === undefined) c._climb = c.top - this._ground((c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2) <= MONSTER.CLIMB;
+    return c._climb;
+  }
+  // Does c stop the body? (While wedged, ghostT lets it shoulder through furniture: only walls hold it.)
+  _blocks(c) {
+    if (c.soft) return false;
+    if (this.ghostT > 0 && !c.wall && !c.door && !c.seal) return false;
+    return !this._climbable(c);
+  }
+  // Floor under (x, z) including the tops of the low obstacles it climbs over.
+  _floor(x, z) {
+    let g = this._ground(x, z);
+    for (let i = 0; i < this._nearN; i++) {
+      const c = this._near[i];
+      if (c.top === undefined || c.top <= g || !this._climbable(c)) continue;
+      if (x > c.minX - 0.15 && x < c.maxX + 0.15 && z > c.minZ - 0.15 && z < c.maxZ + 0.15) g = c.top;
+    }
+    return g;
+  }
+  // Free distance along a ray (up to L) before a body of radius R meets an obstacle.
+  _clear(ox, oz, dx, dz, L, R) {
+    let best = L;
+    for (let i = 0; i < this._nearN; i++) {
+      const c = this._near[i];
+      if (!this._blocks(c)) continue;
+      const x0 = c.minX - R, x1 = c.maxX + R, z0 = c.minZ - R, z1 = c.maxZ + R;
+      if (ox > x0 && ox < x1 && oz > z0 && oz < z1) {
+        // Already inside the margin: only blocks the directions that lead into the box.
+        const cx = clamp(ox, c.minX, c.maxX), cz = clamp(oz, c.minZ, c.maxZ);
+        const nx = ox - cx, nz = oz - cz, nl = Math.hypot(nx, nz);
+        if (nl < 1e-4) continue;
+        if ((dx * nx + dz * nz) / nl < -0.25) best = Math.min(best, Math.max(0, nl - 0.55));
+        continue;
+      }
+      let t0 = 0, t1 = best;
+      if (Math.abs(dx) < 1e-6) { if (ox <= x0 || ox >= x1) continue; }
+      else { let a = (x0 - ox) / dx, b = (x1 - ox) / dx; if (a > b) { const q = a; a = b; b = q; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) continue; }
+      if (Math.abs(dz) < 1e-6) { if (oz <= z0 || oz >= z1) continue; }
+      else { let a = (z0 - oz) / dz, b = (z1 - oz) / dz; if (a > b) { const q = a; a = b; b = q; } if (a > t0) t0 = a; if (b < t1) t1 = b; if (t0 > t1) continue; }
+      if (t0 < best) best = t0;
+    }
+    return best;
+  }
+  // The most open direction around (escape from a dead end), leaning toward the goal.
+  _openHeading(goal) {
+    const h = this.segs[0];
+    let best = goal + Math.PI, bestS = -Infinity;
+    for (let k = 0; k < 16; k++) {
+      const a = goal + (k / 16) * Math.PI * 2;
+      const free = this._clear(h.x, h.z, Math.sin(a), Math.cos(a), 6, MONSTER.BODY_R * 0.8);
+      const sc = free / 6 + 0.3 * Math.cos(a - goal) + Math.random() * 0.12;
+      if (sc > bestS) { bestS = sc; best = a; }
+    }
+    return best;
+  }
+  // Watchdog: it should have covered v*dt but barely moved for half a second -> take the most open
+  // heading for a while; wedged three times running -> shoulder through the furniture for a moment.
+  _watchStuck(dt, ox, oz, v) {
+    const S = this._stuck, h = this.segs[0];
+    S.want += Math.abs(v) * dt;
+    S.got += Math.hypot(h.x - ox, h.z - oz);
+    S.t += dt;
+    if (S.t < 0.5) return;
+    if (S.want > 0.55 && S.got < S.want * 0.35) {
+      S.n++;
+      this.escapeDir = this._openHeading(this.lastGoal);
+      this.escapeT = 0.55 + 0.25 * Math.min(S.n, 4);
+      this.prevDesired = null;
+      if (S.n >= 3) { this.ghostT = 1.1; S.n = 0; this.events.push('smash'); }
+    } else if (S.got > S.want * 0.6) S.n = 0;
+    S.t = S.want = S.got = 0;
+  }
+
+  _collide(p, r) {
+    let hit = false;
+    for (let i = 0; i < this._nearN; i++) {
+      const c = this._near[i];
+      if (!this._blocks(c)) continue;
       const cx = Math.max(c.minX, Math.min(p.x, c.maxX)), cz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
       const dx = p.x - cx, dz = p.z - cz, d2 = dx * dx + dz * dz;
       if (d2 < r * r) {
@@ -404,28 +621,35 @@ export class Monster {
     return hit;
   }
 
-  // Heading control: probe ahead and bend around obstacles, then a damped turn rate (proportional +
-  // bearing feed-forward) so it arcs smoothly instead of snapping.
-  _steer(dt, desired, maxTurn, colliders, avoid = true) {
+  // Heading control by context steering: every candidate heading around the goal is scored by how well
+  // it points at the goal and how far it stays clear of obstacles (walls included; low furniture it can
+  // climb does not count), with a small cost for turning away from the current heading so it commits to
+  // one side of an obstacle. Then a damped turn rate (proportional + bearing feed-forward) so it arcs
+  // smoothly instead of snapping.
+  _steer(dt, desired, maxTurn, colliders, avoid = true, goalDist = 8) {
     const head = this.segs[0];
-    let avoiding = false;
+    this.lastGoal = desired;
+    let goal = desired, avoiding = false;
+    if (this.escapeT > 0) { this.escapeT -= dt; goal = this.escapeDir; avoiding = true; }
     if (avoid) {
-      const prx = head.x + Math.sin(this.heading) * 1.6, prz = head.z + Math.cos(this.heading) * 1.6;
-      for (const c of colliders) {
-        if (c.wall || c.soft) continue;
-        if (prx > c.minX - 0.6 && prx < c.maxX + 0.6 && prz > c.minZ - 0.6 && prz < c.maxZ + 0.6) {
-          const cx = (c.minX + c.maxX) / 2, cz = (c.minZ + c.maxZ) / 2;
-          const side = Math.sign((cx - head.x) * Math.cos(this.heading) - (cz - head.z) * Math.sin(this.heading)) || 1;
-          desired = this.heading + side * 1.2;
-          avoiding = true;
-          break;
-        }
+      const L = MONSTER.LOOK, R = MONSTER.BODY_R, reach = clamp(goalDist, 1.2, L);
+      let best = goal, bestS = -Infinity, goalFree = L;
+      for (let k = 0; k < CAND.length; k++) {
+        const a = goal + CAND[k];
+        const free = this._clear(head.x, head.z, Math.sin(a), Math.cos(a), L, R);
+        if (k === 0) goalFree = free;
+        const cl = Math.min(free, reach) / reach;              // 1 = open all the way to the goal
+        let sc = Math.cos(CAND[k]) + cl * 1.6 - Math.abs(wrap(a - this.heading)) * 0.12;
+        if (free < 1.0) sc -= 3;                               // nose against something
+        if (sc > bestS) { bestS = sc; best = a; }
       }
+      if (best !== goal || goalFree < reach) avoiding = true;
+      goal = best;
     }
     let ff = 0;
-    if (!avoiding && this.prevDesired !== null && dt > 0) ff = clamp(wrap(desired - this.prevDesired) / dt, -maxTurn, maxTurn);
-    this.prevDesired = avoiding ? null : desired;
-    const want = clamp(wrap(desired - this.heading) * 7 + ff, -maxTurn, maxTurn);
+    if (!avoiding && this.prevDesired !== null && dt > 0) ff = clamp(wrap(goal - this.prevDesired) / dt, -maxTurn, maxTurn);
+    this.prevDesired = avoiding ? null : goal;
+    const want = clamp(wrap(goal - this.heading) * 7 + ff, -maxTurn, maxTurn);
     this.turnRate = damp(this.turnRate, want, 14, dt);
     this.heading += this.turnRate * dt;
   }
@@ -438,14 +662,18 @@ export class Monster {
     let target = 0;
     switch (this.state) {
       case 'stalk': {
-        const R = 4.6, ang = Math.atan2(-tpx, -tpz) + this.orbit * 0.6;
-        const gx = player.x + Math.sin(ang) * R, gz = player.z + Math.cos(ang) * R;
+        // Camouflage (ability): it has lost you and circles the spot where it last saw you instead,
+        // without counting down to an attack (it only notices you again if you bump into it).
+        const blind = this.blindT > 0;
+        const fx = blind ? this.searchPt.x : player.x, fz = blind ? this.searchPt.z : player.z;
+        const R = 4.6, ang = Math.atan2(head.x - fx, head.z - fz) + this.orbit * 0.6;
+        const gx = fx + Math.sin(ang) * R, gz = fz + Math.cos(ang) * R;
         const dx = gx - head.x, dz = gz - head.z, dd = Math.hypot(dx, dz);
-        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 1.3, colliders);
-        target = clamp(dd * 1.3, 1.4, 4.4);
+        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * (blind ? 0.9 : 1.3), colliders, true, dd);
+        target = blind ? clamp(dd * 0.8, 1.0, 2.6) : clamp(dd * 1.3, 1.4, 4.4);
         if (Math.random() < dt * 0.22) this.orbit *= -1;
-        this.nextAttack -= dt;
-        if ((this.nextAttack <= 0 && dist < 9) || dist < 2.3) {
+        if (!blind) this.nextAttack -= dt;
+        if ((!blind && this.nextAttack <= 0 && dist < 9) || dist < 2.3) {
           this.state = 'windup'; this.stateT = 0;
           this.windupT = dist < 2.3 ? 0.62 : FIGHT.WINDUP;
           this.events.push('windup');
@@ -479,7 +707,7 @@ export class Monster {
         break;
       case 'lure': { // charging the teacher
         const L = this.lureT, dx = L.x - head.x, dz = L.z - head.z, dd = Math.hypot(dx, dz);
-        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 2.2, colliders);
+        this._steer(dt, Math.atan2(dx, dz), MONSTER.TURN * 2.2, colliders, true, dd);
         target = dd > 3 ? 7.5 : 3.5;
         if (dd < 1.85) { this.state = 'grapple'; this.stateT = 0; this.speed = 0; this.events.push('grab'); }
         break;
@@ -545,7 +773,10 @@ export class Monster {
       const bob = 0.022 * Math.sin(this.gaitPh * PI * 4 - i * 0.8) * (0.3 + sp);
       const br = 0.012 * Math.sin(this.breathPh - i * 0.35);
       const x = p.x + f.z * lat, z = p.z - f.x * lat;
-      this._rp[i].set(x, this._ground(x, z) + (this.segH[i] + rear + bob + br) * (1 - 0.72 * this.down) + writhe * (i % 2 ? 1 : -1), z);
+      // Ground under the segment, eased so it rides up over benches and crates instead of popping.
+      const fl = this._floor(x, z);
+      this._gy[i] = this._plant || dt <= 0 ? fl : damp(this._gy[i], fl, fl > this._gy[i] ? 9 : 6, dt);
+      this._rp[i].set(x, this._gy[i] + (this.segH[i] + rear + bob + br) * (1 - 0.72 * this.down) + writhe * (i % 2 ? 1 : -1), z);
     }
 
     // 2) Segment frames (plates follow the wave, the rise of the fore-body and bank into turns).
@@ -592,10 +823,10 @@ export class Monster {
           // Raised fore-legs: grope and paw in the air toward the prey (no footholds).
           const paw = t * (3 + sp * 4) + s * 1.3 + i * 0.8;
           leg.foot.copy(_rest).addScaledVector(hf, 0.5 + 0.16 * Math.sin(paw) + 0.25 * this.closeK);
-          leg.foot.y = this._ground(_rest.x, _rest.z) + 0.35 + 0.13 * Math.max(0, Math.cos(paw)) + 0.3 * this.closeK;
+          leg.foot.y = this._floor(_rest.x, _rest.z) + 0.35 + 0.13 * Math.max(0, Math.cos(paw)) + 0.3 * this.closeK;
           leg.t = -1;
         } else if (plant) {
-          leg.foot.copy(_rest); leg.foot.y = this._ground(_rest.x, _rest.z) + GAIT.FOOT_Y;
+          leg.foot.copy(_rest); leg.foot.y = this._floor(_rest.x, _rest.z) + GAIT.FOOT_Y;
           leg.t = -1; leg.stance = true;
         } else {
           const u = frac(this.gaitPh - i * GAIT.WAVE - (s > 0 ? 0.5 : 0) + leg.jit);
@@ -620,7 +851,7 @@ export class Monster {
             leg.t = Math.min(1, leg.t + (dt > 0 ? dt / leg.dur : 0));
             const remain = (1 - leg.t) * leg.dur + (duty / freq) * 0.5; // land so mid-stance sits under the hip
             _tgt.copy(_rest); _tgt.x += vx * remain; _tgt.z += vz * remain;
-            _tgt.y = this._ground(_tgt.x, _tgt.z) + GAIT.FOOT_Y;
+            _tgt.y = this._floor(_tgt.x, _tgt.z) + GAIT.FOOT_Y;
             const e = smooth(leg.t), arc = Math.sin(PI * leg.t);
             leg.foot.lerpVectors(leg.from, _tgt, e);
             leg.foot.y += arc * leg.lift;
@@ -633,7 +864,7 @@ export class Monster {
         if (this.flail > 0.001 && i >= 2) {
           const k = li * 1.9;
           _t.copy(_rest).addScaledVector(hf, 0.3 * Math.sin(t * 14 + k));
-          _t.y = this._ground(_rest.x, _rest.z) + 0.22 + 0.3 * Math.max(0, Math.sin(t * 19 + k * 1.4));
+          _t.y = this._floor(_rest.x, _rest.z) + 0.22 + 0.3 * Math.max(0, Math.sin(t * 19 + k * 1.4));
           _foot.lerp(_t, this.flail);
         }
         // Dead: legs curl up under the body.
@@ -675,7 +906,8 @@ export class Monster {
     const hp = this.head.position.copy(p0).addScaledVector(f0, 0.55 + jab);
     hp.y += 0.15;
     const bearing = player ? Math.atan2(player.x - hp.x, player.z - hp.z) : this.heading;
-    this.headYaw = damp(this.headYaw, this.state === 'chase' && !agit ? clamp(wrap(bearing - this.heading), -0.6, 0.6) : 0, 6, dt);
+    const tracks = (this.state === 'chase' || PROWL_STATES.has(this.state)) && !agit;
+    this.headYaw = damp(this.headYaw, tracks ? clamp(wrap(bearing - this.heading), -0.6, 0.6) : 0, this.state === 'chase' ? 6 : 2.5, dt);
     const look = player ? Math.atan2(PLAYER.EYE - hp.y, Math.max(1, dist)) * 0.8 : 0;
     this.headPitch = damp(this.headPitch, look, 5, dt);
     this.head.rotation.set(-this.headPitch + writhe + 0.03 * Math.sin(this.breathPh), this.heading + this.headYaw, Math.sin(t * 3) * 0.05 + bank * 0.5, 'YXZ');

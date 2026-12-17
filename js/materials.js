@@ -148,6 +148,13 @@ export const damask = () => once('damask', () => {
     roughness: 1, metalness: 0, sheen: 0.55, sheenRoughness: 0.45, sheenColor: new THREE.Color(0x5f857a),
   });
 });
+// Themed hidden rooms: the same damask in another colour (same program as damask: no shader compile).
+export const damaskTint = (pal) => once(`damaskTint:${pal.flat().join(',')}`, () => {
+  const m = damask().clone();
+  m.map = TX.damaskTint(pal);
+  m.sheenColor = new THREE.Color(pal[1][0] / 255, pal[1][1] / 255, pal[1][2] / 255).multiplyScalar(1.6);
+  return m;
+});
 export const wainscot = () => once('wainscot', () => {
   const t = TX.panelMaps();
   return new THREE.MeshPhysicalMaterial({

@@ -14,6 +14,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Teacher } from './teacher.js';
 import { UNIT, V, bake, taperTube } from './geo.js';
 import * as M from './materials.js';
+import { toAr } from './util.js';
 
 const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -187,7 +188,7 @@ export class Feed {
     this.teacher.hold = 'lantern';
     this.active = false;
     this.talkT = 0; this.redrawT = 0;
-    this.label = 'CAM 01';
+    this.label = 'كاميرا ٠١';
   }
 
   _buildRoom() {
@@ -262,8 +263,8 @@ export class Feed {
         g.beginPath(); g.ellipse(vx + Math.sin(t * 1.9) * w * 0.12, vy + h * 0.06, w * 0.08, h * 0.045, 0, 0, Math.PI * 2); g.fill();
       }
       for (let n = 0; n < 14; n++) { g.fillStyle = `rgba(255,255,255,${Math.random() * 0.12})`; g.fillRect(x0, y0 + Math.random() * h, w, 1); }
-      g.fillStyle = 'rgba(210,255,230,0.85)'; g.font = 'bold 11px monospace';
-      g.fillText(k === 0 ? this.label : `CAM ${String(k + 1).padStart(2, '0')}`, x0 + 5, y0 + 13);
+      g.fillStyle = 'rgba(210,255,230,0.85)'; g.font = 'bold 11px Cairo, Tahoma, sans-serif';
+      g.fillText(k === 0 ? this.label : `كاميرا ${toAr(String(k + 1).padStart(2, '0'))}`, x0 + 5, y0 + 13);
       if (Math.sin(t * 3 + k) > 0) { g.fillStyle = '#ff3b30'; g.beginPath(); g.arc(x0 + w - 10, y0 + 9, 3.5, 0, Math.PI * 2); g.fill(); }
     }
     this.monTex.needsUpdate = true;

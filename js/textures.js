@@ -858,6 +858,24 @@ export function damaskMaps() {
   return cache.damask;
 }
 
+// The damask recoloured for a themed hidden room: same pattern, stains and relief (it reuses the roughness
+// and normal maps), only the silk changes colour. pal = [dark rgb, light rgb]; cached per palette.
+export function damaskTint(pal) {
+  const key = 'damaskTint:' + pal.flat().join(',');
+  if (cache[key]) return cache[key];
+  const base = damaskMaps().map.image, S = base.width;
+  const c = canvas(S), g = c.getContext('2d');
+  g.drawImage(base, 0, 0);
+  const img = g.getImageData(0, 0, S, S), D = img.data, [lo, hi] = pal;
+  for (let i = 0; i < D.length; i += 4) {
+    const t = Math.max(0, Math.min(1, ((D[i] + D[i + 1] + D[i + 2]) / 3 - 17) / 24));
+    D[i] = lo[0] + (hi[0] - lo[0]) * t; D[i + 1] = lo[1] + (hi[1] - lo[1]) * t; D[i + 2] = lo[2] + (hi[2] - lo[2]) * t;
+  }
+  g.putImageData(img, 0, 0);
+  cache[key] = wrapTex(c, true, [4, 4]);
+  return cache[key];
+}
+
 // Walnut raised-panel wainscot module (1 m x 1.2 m): stiles / rails / groove / bevel / raised field.
 export function panelMaps() {
   if (cache.panel) return cache.panel;

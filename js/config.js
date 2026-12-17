@@ -42,6 +42,31 @@ export const PLAYER = {
   DASH_SPEED: 9.5,
   DASH_TIME: 2.2,
   LOOK_SMOOTH: 28, // mouse smoothing (higher = snappier)
+  JUMP_V: 4.9,     // Space: take-off speed (m/s) -> ~0.8 m of clearance
+  GRAVITY: 15,     // m/s^2 (a little above real gravity: snappy, game-like arcs)
+  STEP_UP: 0.3,    // ledges up to this high are stepped onto; low obstacles (colliders with a top) are jumped onto
+  AIR_CONTROL: 0.35, // acceleration multiplier while airborne
+  CROUCH_EYE: 0.98, // Ctrl (toggle): eye height while crouched
+  CROUCH_SPEED: 0.45, // walk speed multiplier while crouched (no sprint, near-silent steps)
+};
+
+// Stealth: how the monster notices you while it prowls a corridor (and loses you in a chase).
+export const STEALTH = {
+  SIGHT: 17,        // max sight distance (m) when standing in light with the flashlight on
+  FOV: 1.25,        // half-angle of its vision cone (rad); inside FEEL m it senses you anyway
+  FEEL: 2.6,
+  CROUCH_VIS: 0.32, // visibility multiplier while crouched
+  DARK_VIS: 0.55,   // ...in a dark aisle / bay / alcove (scaled by the ambient occlusion there)
+  FLASH_VIS: 1.7,   // ...with the flashlight on
+  HEAR: 13,         // a sprint is heard this far (scaled by the player's noise 0..1)
+  RISE: 1.15,       // awareness gain per second at full visibility
+  FALL: 0.22,       // awareness loss per second when nothing is noticed
+  SUSPECT: 0.45,    // awareness at which it stops and comes to look
+  LOSE_T: 4.5,      // chase: out of sight this long (crouched / in a hidden room) -> it loses you
+  CHASE_MAX: 26,    // a corridor prowl chase gives up after this long
+  PROWL_SPEED: 1.75,
+  SEARCH_SPEED: 2.7,
+  AT: [55, 85],     // the prowl starts this long (s, random in range) after entering a corridor
 };
 
 export const MONSTER = {
@@ -61,6 +86,9 @@ export const MONSTER = {
   GRACE_STUN: 1.3,    // ...while it recoils for this long
   SEGMENTS: 14,
   SPACING: 0.46,
+  LOOK: 4.6,          // context steering: look-ahead of each candidate heading (m)
+  BODY_R: 0.78,       // obstacle clearance kept by the head (m)
+  CLIMB: 1.25,        // low obstacles up to this high (benches, crates, desks, cars) are climbed over
 };
 
 export const DOOR = {
@@ -127,12 +155,14 @@ export const FIGHT = {
   PARRY_WINDOW: 0.34, PARRY_STUN: 1.8,
   SAC_AT: 0.4,      // monster health fraction at which the teacher comes in to sacrifice himself
   SAC_MUL: 3.2,     // knife damage multiplier on the exposed underside while it holds the teacher
+  COL_R: 2.6,       // a lunge that crashes within this distance of an arena column damages it
+  COL_HITS: 2,      // crashes that break a column (the hook ring on it is lost)
 };
 
 // Scientific abilities: earned silently by dissection, hidden until the final fight, where they all
 // activate at once. Extra sources of the same ability raise its level (stronger / faster recharge).
 export const POWERS = {
-  CD: { shell: 14, dash: 3.2 },  // recharge at level 1 (s)
+  CD: { shell: 14, dash: 3.2, glow: 12 },  // recharge at level 1 (s)
   CD_LEVEL: 0.82,   // recharge multiplier per extra level
   CD_MIN: 0.45,
   DASH_TIME: 0.42,
@@ -140,6 +170,15 @@ export const POWERS = {
   TOUGH_DMG: 0.65,  // damage multiplier with shock tolerance
   EYE_DMG: 1.5,     // weak-point damage multiplier
   SENSE_LEAD: 0.55, // early warning before a lunge (s)
+  SILK_SLOW: 0.45,  // silk: a parry webs its legs (speed multiplier)...
+  SILK_T: 3.2,      // ...for this long (s)
+  ACID_DPS: 2.4,    // acid: membrane hits leave formic acid burning (damage per second)...
+  ACID_T: 4,        // ...for this long (s, refreshed by every hit)
+  CAMO_HIT: 2.2,    // camouflage: knife damage multiplier on a monster that lost track of you
+  GLOW_RANGE: 9,    // bioluminescence: Q (flashlight on) facing its head within this range...
+  GLOW_STUN: 1.6,   // ...dazzles it this long (s)
+  REGEN_MUL: 2.2,   // regeneration: health regen multiplier...
+  REGEN_DELAY: 2.4, // ...and the shorter delay after a hit (s)
 };
 
 export const STORAGE_KEY = 'arthropod-gallery-settings-v1';

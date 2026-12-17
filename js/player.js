@@ -1,11 +1,16 @@
-// First-person controller: delta-time movement with acceleration, circle-vs-AABB collision,
-// biomechanical camera (gait phase drives heel-strike dip, mid-stance rise, lateral weight shift,
-// roll and nod; strafe lean; acceleration pitch; idle breathing that deepens with fatigue; curb
-// steps), smoothed mouse look, a hand-held flashlight that lags and sways with the body,
-// surface-aware stereo footsteps, breathing, run/dash FOV, and trauma-based camera shake.
+// First-person controller: delta-time movement with acceleration, circle-vs-AABB collision, a jump
+// (Space) with gravity that clears and lands on low obstacles (benches, crates, desks, car roofs: colliders
+// with an absolute `top`), a crouch (Ctrl toggles it: lower eye, slower, near-silent steps, a small dark
+// silhouette for the monster), biomechanical camera (gait phase drives heel-strike dip, mid-stance rise,
+// lateral weight shift, roll and nod; strafe lean; acceleration pitch; idle breathing that deepens with
+// fatigue; curb steps; landing dip), smoothed mouse look, a hand-held flashlight that lags and sways with
+// the body, surface-aware stereo footsteps, breathing, run/dash FOV, and trauma-based camera shake.
+// `noise` (0..1) tells the monster how conspicuous you are: still + crouched ~0, sprinting / landing 1.
 import * as THREE from 'three';
 import { PLAYER } from './config.js';
 import { clamp } from './util.js';
+
+const STEP = PLAYER.STEP_UP;
 
 export class Player {
   constructor(camera, input, audio) {
@@ -16,7 +21,17 @@ export class Player {
     this.vel = new THREE.Vector3();
     this.yaw = 0; this.pitch = 0;
     this.gait = 0; this.foot = 0;               // gait phase (footfall every PI) + foot parity
-    this.gy = 0;                                // smoothed ground height under the player
+    this.y = 0;                                 // feet height (physics: ground, obstacle tops, jumps)
+    this.vy = 0;                                // vertical speed (m/s)
+    this.air = false;                           // airborne (jumping / falling off a ledge)
+    this.coyote = 0;                            // a jump still counts just after walking off an edge
+    this.jumpBuf = 0;                           // ...and when pressed just before landing
+    this.gy = 0;                                // smoothed feet height (camera base; stairs / curbs ease in)
+    this.landK = 0;                             // landing dip of the camera
+    this.crouched = false;                      // Ctrl toggles
+    this.crouchK = 0;                           // 0 standing .. 1 crouched (eye height / bob blend)
+    this.noise = 0;                             // how conspicuous the player is to the monster (0..1)
+    this.noiseKick = 0;                         // short spikes (jump, landing)
     this.yawVel = 0; this.pitchVel = 0;         // smoothed look velocities (flashlight lag)
     this.fwdSpeed = 0; this.accFwd = 0;         // forward speed + smoothed acceleration
     this.lean = 0; this.breathT = 0; this.idleT = 0;
@@ -47,7 +62,9 @@ export class Player {
 
   spawn(x, z, yaw = 0) {
     this.pos.set(x, 0, z);
-    this.gy = this.groundAt ? this.groundAt(x, z) : 0;
+    this.y = this.gy = this.groundAt ? this.groundAt(x, z) : 0;
+    this.vy = 0; this.air = false; this.coyote = 0; this.jumpBuf = 0; this.landK = 0;
+    this.crouched = false; this.crouchK = 0; this.noise = 0; this.noiseKick = 0;
     this.gait = 0; this.yawVel = 0; this.pitchVel = 0; this.accFwd = 0; this.lean = 0;
     this.vel.set(0, 0, 0);
     this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = 0;
@@ -57,6 +74,8 @@ export class Player {
     this.dashT = 0;
     this.carry = null; this.push.set(0, 0, 0); this.dodgeDir = null;
   }
+  // Feet put down at height y (end of a hook swing, cutscenes).
+  placeFeet(y) { this.y = this.gy = y; this.vy = 0; this.air = false; }
 
   setLook(yaw, pitch) { this.yaw = this.tYaw = yaw; this.pitch = this.tPitch = pitch; }
   dash(k = 1) { this.dashT = PLAYER.DASH_TIME * k; }
@@ -69,12 +88,27 @@ export class Player {
     const l = Math.hypot(x, z);
     this.dodgeDir = new THREE.Vector3(x / l, 0, z / l);
     this.dashT = time;
+    this.crouched = false;
   }
   knock(x, z) { this.push.x += x; this.push.z += z; }
   toggleFlash() { this.flashOn = !this.flashOn; this.flash.intensity = this.flashOn ? this.flashBase : 0; return this.flashOn; }
+  // Space: jump (from the ground, or a moment after leaving it). Crouched, Space stands you up instead.
+  jump() {
+    if (!this.enabled || this.lockMove || this.carry) return false;
+    if (this.crouched) { this.crouched = false; return false; }
+    this.jumpBuf = 0.15;
+    return true;
+  }
+  // Ctrl: crouch / stand (toggle).
+  toggleCrouch() {
+    if (!this.enabled || this.carry) return this.crouched;
+    this.crouched = !this.crouched;
+    return this.crouched;
+  }
   // Passive respiratory perk: bigger, faster-refilling stamina bar.
   addLungs() { this.staminaMax += 1.2; this.regenMul += 0.15; this.stamina = this.staminaMax; }
   get staminaK() { return this.stamina / this.staminaMax; }
+  get eyeHeight() { return PLAYER.EYE + (PLAYER.CROUCH_EYE - PLAYER.EYE) * this.crouchK; }
 
   addTrauma(a) { this.trauma = Math.min(1, this.trauma + a); }
 
@@ -95,7 +129,8 @@ export class Player {
     const a = this.enabled && !this.lockMove ? this.input.axis() : { x: 0, z: 0, run: false };
     // Stamina: sprinting drains, resting refills after a short delay; empty bar = exhausted until 30 %.
     const moving = a.x !== 0 || a.z !== 0;
-    let canRun = a.run && moving && !this.exhausted;
+    if (this.crouched && a.run && moving) this.crouched = false;   // sprinting stands you up
+    let canRun = a.run && moving && !this.exhausted && !this.crouched;
     if (this.dashT > 0) this.dashT -= dt;
     if (canRun && this.dashT <= 0) {
       this.stamina = Math.max(0, this.stamina - dt * this.drainMul);
@@ -107,15 +142,17 @@ export class Player {
       if (this.exhausted && this.stamina > this.staminaMax * 0.3) this.exhausted = false;
     }
     this.isRunning = canRun || this.dashT > 0;
+    this.crouchK += ((this.crouched ? 1 : 0) - this.crouchK) * Math.min(1, dt * 9);
     const fwd = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const wish = fwd.multiplyScalar(a.z).add(right.multiplyScalar(a.x));
     if (wish.lengthSq() > 1) wish.normalize();
     // Sprint works in every direction (slightly slower backwards) so the player can look back while fleeing.
-    const max = this.dashT > 0 ? PLAYER.DASH_SPEED : canRun ? PLAYER.RUN * (a.z < 0 ? PLAYER.BACK_RUN : 1) : PLAYER.WALK;
+    const walk = PLAYER.WALK * (1 + (PLAYER.CROUCH_SPEED - 1) * this.crouchK);
+    const max = this.dashT > 0 ? PLAYER.DASH_SPEED : canRun ? PLAYER.RUN * (a.z < 0 ? PLAYER.BACK_RUN : 1) : walk;
     const target = this.dodgeDir && this.dashT > 0 ? this.dodgeDir.clone().multiplyScalar(PLAYER.DASH_SPEED * 1.25) : wish.multiplyScalar(max);
     if (this.dashT <= 0) this.dodgeDir = null;
-    const k = 1 - Math.exp(-PLAYER.ACCEL * (this.dodgeDir ? 2.5 : 1) * dt);
+    const k = 1 - Math.exp(-PLAYER.ACCEL * (this.dodgeDir ? 2.5 : 1) * (this.air ? PLAYER.AIR_CONTROL : 1) * dt);
     if (this.carry) {
       // Hook pull: the grapple drives the feet along its path; no walking, no collisions.
       this.vel.set(0, 0, 0); this.push.set(0, 0, 0);
@@ -134,18 +171,50 @@ export class Player {
         this._collide(colliders);
       }
     }
+    // ---------- Vertical: gravity, jumps, ledges, landing on low obstacles ----------
+    this.jumpBuf = Math.max(0, this.jumpBuf - dt);
+    this.noiseKick = Math.max(0, this.noiseKick - dt * 1.3);
+    if (this.carry) { this.y = this.carry.y; this.vy = 0; this.air = false; this.jumpBuf = 0; }
+    else {
+      const floor = this._support(colliders);
+      if (!this.air) {
+        if (floor < this.y - STEP) { this.air = true; this.vy = 0; this.coyote = 0.12; }  // walked off an edge
+        else this.y = floor;
+      } else this.coyote = Math.max(0, this.coyote - dt);
+      if (this.jumpBuf > 0 && (!this.air || this.coyote > 0)) {
+        this.jumpBuf = 0; this.coyote = 0;
+        this.air = true; this.vy = PLAYER.JUMP_V;
+        this.noiseKick = Math.max(this.noiseKick, 0.45);
+        this.audio.jump?.();
+      }
+      if (this.air) {
+        this.vy -= PLAYER.GRAVITY * dt;
+        this.y += this.vy * dt;
+        if (this.y <= floor && this.vy <= 0) {
+          const impact = -this.vy;
+          this.y = floor; this.vy = 0; this.air = false;
+          if (impact > 2) {
+            this.landK = Math.min(1, impact / 8);
+            this.noiseKick = Math.max(this.noiseKick, clamp(impact / 7, 0.35, 1) * (this.crouched ? 0.5 : 1));
+            const surf = this.surfaceAt ? this.surfaceAt(this.pos.x, this.pos.z) : 'tile';
+            this.audio.step(true, surf, 0, 4 + impact, this.crouched ? 0.45 : 1);
+            if (impact > 6) this.addTrauma(0.12);
+          }
+        }
+      }
+    }
     // ---------- Gait: phase advances with distance; one footfall every PI ----------
     const sp = this.speed;
     const run = this.isRunning && sp > PLAYER.WALK + 0.2;
-    const moving2 = sp > 0.35;
-    const stride = this.dashT > 0 ? 1.9 : run ? 1.55 : 1.05;
+    const moving2 = sp > 0.35 && !this.air;
+    const stride = this.dashT > 0 ? 1.9 : run ? 1.55 : this.crouched ? 0.72 : 1.05;
     if (moving2) {
       const before = Math.floor(this.gait / Math.PI);
       this.gait += (sp * dt / stride) * Math.PI;
       if (Math.floor(this.gait / Math.PI) !== before) {
         this.foot ^= 1;
         const surf = this.surfaceAt ? this.surfaceAt(this.pos.x, this.pos.z) : 'tile';
-        this.audio.step(run, surf, this.foot ? 0.22 : -0.22, sp);
+        this.audio.step(run, surf, this.foot ? 0.22 : -0.22, sp, this.crouched ? 0.28 : 1);
       }
       this.idleT = 0;
     } else {
@@ -153,7 +222,11 @@ export class Player {
       this.gait += (Math.round(this.gait / Math.PI) * Math.PI - this.gait) * Math.min(1, dt * 5);
       this.idleT += dt;
     }
-    const amp = moving2 ? Math.min(1, sp / PLAYER.WALK) : 0;
+    // How conspicuous you are: crouched and still almost nothing, a sprint (or a landing) the most.
+    const still = sp < 0.35;
+    const base = this.air ? 0.55 : this.crouched ? (still ? 0.03 : 0.16) : still ? 0.28 : run ? 1 : 0.58;
+    this.noise = Math.max(base, this.noiseKick);
+    const amp = moving2 ? Math.min(1, sp / PLAYER.WALK) * (1 - 0.45 * this.crouchK) : 0;
     this.vmAmp += (amp - this.vmAmp) * Math.min(1, dt * 8);
     const ampY = (run ? 0.062 : 0.034) * amp, ampX = (run ? 0.03 : 0.022) * amp;
     const g = this.gait;
@@ -179,12 +252,12 @@ export class Player {
       this.breathT -= dt;
       if (this.breathT <= 0) { this.breathT = clamp(1.9 - fatigue * 1.2 - (run ? 0.3 : 0), 0.55, 2.2); this.audio.breath?.(clamp(fatigue * 0.8 + (run ? 0.35 : 0), 0.15, 1)); }
     }
-    // Ground height (curbs, plaza steps) with a damped follow: stepping up dips then recovers.
+    // Camera base: follows the feet; on the ground it eases over stair steps and curbs (step up: dip then recover).
     if (this.carry) this.gy = this.carry.y;
-    else {
-      const gTarget = this.groundAt ? this.groundAt(this.pos.x, this.pos.z) : 0;
-      this.gy += (gTarget - this.gy) * Math.min(1, dt * (Math.abs(gTarget - this.gy) > 1.5 ? 4 : 11));
-    }
+    else if (this.air) this.gy = this.y;
+    else this.gy += (this.y - this.gy) * Math.min(1, dt * (Math.abs(this.y - this.gy) > 1.5 ? 4 : 11));
+    this.landK = Math.max(0, this.landK - dt * 3.2);
+    const landDip = Math.sin(Math.min(1, this.landK) * Math.PI) * 0.16 * Math.min(1, this.landK * 2);
     // ---------- Camera ----------
     this.shakeT += dt;
     this.trauma = Math.max(0, this.trauma - dt * 0.9);
@@ -194,7 +267,7 @@ export class Player {
     const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw); // camera right (world) for lateral sway
     cam.position.set(
       this.pos.x + rx * swayX * k6 + Math.sin(this.shakeT * 37) * sh * 0.08,
-      this.gy + PLAYER.EYE + (bobY + breathY) * k6 + Math.sin(this.shakeT * 43) * sh * 0.08,
+      this.gy + this.eyeHeight - landDip + (bobY + breathY) * k6 + Math.sin(this.shakeT * 43) * sh * 0.08,
       this.pos.z + rz * swayX * k6,
     );
     cam.rotation.set(
@@ -219,9 +292,24 @@ export class Player {
     this.flash.target.position.set(lagX + handX, -0.15 + lagY - handY + breathP * 2, -1);
   }
 
-  _collide(colliders) {
-    const r = PLAYER.RADIUS, p = this.pos;
+  // Highest surface under the feet: the floor (stairs, curbs, upper floor) or the top of a low obstacle
+  // within stepping reach (jumped onto, or stepped off onto another one).
+  _support(colliders) {
+    const p = this.pos, r = PLAYER.RADIUS * 0.6, reach = this.y + STEP;
+    let g = this.groundAt ? this.groundAt(p.x, p.z) : 0;
     for (const c of colliders) {
+      if (c.top === undefined || c.top <= g || c.top > reach) continue;
+      if (p.x > c.minX - r && p.x < c.maxX + r && p.z > c.minZ - r && p.z < c.maxZ + r) g = c.top;
+    }
+    return g;
+  }
+
+  // Circle vs AABB. A low obstacle stops blocking once the feet are (almost) level with its top, so you
+  // can jump over or onto it.
+  _collide(colliders) {
+    const r = PLAYER.RADIUS, p = this.pos, feet = this.y + STEP;
+    for (const c of colliders) {
+      if (c.top !== undefined && feet >= c.top) continue;
       const cx = Math.max(c.minX, Math.min(p.x, c.maxX));
       const cz = Math.max(c.minZ, Math.min(p.z, c.maxZ));
       const dx = p.x - cx, dz = p.z - cz, d2 = dx * dx + dz * dz;

@@ -4,7 +4,7 @@
 // window, dissection panel, quiz panel and menus. DOM writes are quantised so nothing churns per frame.
 import { ROOMS, POWERS_INFO, POWER_ORDER, groupFacts, TEACHER } from './content.js';
 import { ROOM } from './config.js';
-import { toAr, shuffle } from './util.js';
+import { toAr, shuffle, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const LETTERS = ['أ', 'ب', 'ج', 'د'];
@@ -95,6 +95,21 @@ export class UI {
     $('chip-flash').classList.toggle('on', flash);
     $('chip-xray').classList.toggle('on', xray);
   }
+  crouch(on) { $('chip-crouch').classList.toggle('on', on); document.body.classList.toggle('crouched', on); }
+  // Stealth meter while it prowls the corridor: k = its awareness of you (0..1);
+  // mode: null (hidden) | 'calm' | 'suspect' | 'hunt' | 'lost' | 'camo' (final fight: camouflaged).
+  stealth(k, mode) {
+    const el = $('stealth');
+    if (!mode) { if (this._stM) { el.classList.add('hidden'); this._stM = null; } return; }
+    const v = Math.round(clamp(k, 0, 1) * 40) / 40;
+    if (mode !== this._stM) {
+      this._stM = mode;
+      el.classList.remove('hidden');
+      el.dataset.mode = mode;
+      $('stealth-t').textContent = { calm: 'لم يلحظك', suspect: 'يشكّ… لا تتحرك', hunt: 'رآك! اهرب', lost: 'فقد أثرك', camo: 'مُموَّه: فقد أثرك' }[mode] || '';
+    }
+    if (v !== this._stK) { this._stK = v; el.style.setProperty('--k', v.toFixed(3)); }
+  }
   tools({ knife = false, hook = false, key = false } = {}) {
     $('chip-knife').classList.toggle('hidden', !knife);
     $('chip-hook').classList.toggle('hidden', !hook);
@@ -113,6 +128,19 @@ export class UI {
     el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
   }
   letterbox(on) { $('letterbox').classList.toggle('on', on); document.body.classList.toggle('cine', on); }
+  // Cinematic caption (lower letterbox bar) and a cut through black.
+  caption(text) {
+    const el = $('cine-cap');
+    if (!text) { el.classList.remove('on'); return; }
+    el.textContent = text;
+    el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+  }
+  dip(secs = 0.5) {
+    const f = $('fade');
+    f.style.transitionDuration = '0s'; f.style.opacity = 1;
+    void f.offsetWidth;
+    f.style.transitionDuration = `${secs}s`; f.style.opacity = 0;
+  }
 
   // ----- CCTV feed frame (the 3D feed itself is drawn by the engine inside cctvRect()) -----
   cctv(on, label = '') {
@@ -170,7 +198,10 @@ export class UI {
       const info = POWERS_INFO[type], lv = levels[type] || 0;
       return `<li data-type="${type}" class="${lv ? 'on' : 'off'}"><span class="ai">${info.icon}</span><div><b>${info.name}${lv > 1 ? ` <em>×${toAr(lv)}</em>` : ''}</b><small>${info.desc}</small></div><i class="st">${lv ? 'جاهزة' : '—'}</i></li>`;
     };
-    $('ability-list').innerHTML = POWER_ORDER.map(row).join('');
+    // The side panel lists only the abilities you earned (compact rows when there are many).
+    const owned = POWER_ORDER.filter((t) => levels[t] > 0);
+    $('ability-list').innerHTML = owned.length ? owned.map(row).join('') : '<li class="off"><div><b>لم تكتسب قدرات</b><small>شرّح العينات في الممرات لتكتسبها.</small></div></li>';
+    $('abilities').classList.toggle('compact', owned.length > 6);
     $('phone-powers').innerHTML = POWER_ORDER.map((type) => {
       const info = POWERS_INFO[type], lv = levels[type] || 0;
       return `<li class="${lv ? '' : 'off'}"><span class="ai">${info.icon}</span><div><b>${info.name}${lv > 1 ? ` (×${toAr(lv)})` : ''}</b><small>${info.desc}</small></div></li>`;

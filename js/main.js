@@ -4,6 +4,9 @@
 // final hall (scientific abilities awaken, the fight, the teacher's sacrifice that opens the way to the
 // killing blow), the violent collapse, the escape and the cinematic, phone, PC database, settings and the
 // main loop. The monster is never announced in text: sound, floor tremor, failing lights and the alarm.
+// Also: the entry cinematic (a film camera through the gallery, never the player's body), the corridor
+// prowl (stealth: crouch with Ctrl, torch off, hide while it walks the hall), Professor Youssef's Arabic
+// voice (Web Speech), the search for the key by hints, and the columns it smashes in the final hall.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 import { Gallery, LAYOUT } from './gallery.js';
@@ -19,16 +22,18 @@ import { Grapple } from './hook.js';
 import { Teacher } from './teacher.js';
 import { Preview } from './preview.js';
 import { Feed } from './cctv.js';
+import { Voice } from './voice.js';
 import { ambientAt } from './ambient.js';
 import * as M from './materials.js';
 import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY, TEACHER, groupFacts } from './content.js';
-import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK, KNIFE, FIGHT } from './config.js';
+import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK, KNIFE, FIGHT, STEALTH } from './config.js';
 import { shuffle, toAr, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).has('debug');
 const { MW, UP, COUNT } = ROOM;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 
 // ---------- Settings ----------
 const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
@@ -37,6 +42,7 @@ const saveSettings = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(sett
 // ---------- Core systems ----------
 const engine = new Engine($('scene'));
 const audio = new Audio();
+const voice = new Voice();                        // Professor Youssef's Arabic voice (text-to-speech)
 const input = new Input($('scene'));
 const ui = new UI(audio);
 const fx = new FX(engine.scene);
@@ -77,13 +83,16 @@ engine.setQuality(settings.quality);
 input.sensitivity = settings.sens;
 audio.volume = settings.vol;
 audio.muted = settings.muted;
+voice.setVolume(settings.vol);
+voice.setMuted(settings.muted);
 player.shakeScale = settings.shake ? 1 : 0;
 ui.setMuteIcon(settings.muted);
 $('fps').classList.toggle('hidden', !settings.fps);
 
 // ---------- State ----------
 const newStats = () => ({ answered: 0, firstTry: 0, deaths: 0, start: performance.now(), dissected: 0, hits: 0, parries: 0, hooks: 0 });
-const noPowers = () => ({ shell: 0, sense: 0, dash: 0, grip: 0, eye: 0, tough: 0 });
+const noPowers = () => ({ shell: 0, sense: 0, dash: 0, grip: 0, eye: 0, tough: 0, silk: 0, acid: 0, camo: 0, glow: 0, regen: 0 });
+const newCD = () => ({ shell: 0, dash: 0, glow: 0 });
 const newCues = () => ({ growlT: 2, skitterT: 0, beatT: 0, ff: monster.footfalls, buzzT: 0 });
 const S = {
   phase: 'boot',      // boot | title | play | dead | win
@@ -92,6 +101,12 @@ const S = {
   fight: null,        // final fight { hp, sinceHit, toughUsed, bit, tipT, retry }
   arena: null,        // final hall phase: intro | fight | death | escape
   cine: null,         // closing cinematic
+  intro: null,        // entry cinematic (film camera through the gallery)
+  prowl: null,        // corridor stealth: it walks the hall { mode, aware, lostT, chaseT, ... }
+  prowlAt: 1e9,       // corridor time (S.hunt.t) at which it comes out
+  prowlDone: true,    // already happened in this corridor (or not planned here)
+  prowlDeath: false,  // caught during the prowl: retry from the start of the corridor
+  keyHint: { i: 0, t: 0 }, // progressive hints once the drawer is open
   talk: null,         // dialogue runner (over the CCTV, or the teacher in person)
   talkQ: [],          // CCTV lines waiting behind the current one
   pending: null,      // knife cut playing before the dissection panel opens
@@ -100,7 +115,11 @@ const S = {
   stats: newStats(),
   powers: noPowers(), // scientific abilities from dissection: stored silently, revealed in the final hall
   abilities: [],
-  cd: { shell: 0, dash: 0 },
+  cd: newCD(),
+  acidT: 0,           // formic acid in its wounds (s left)
+  camo: false, camoT: 9, // camouflaged now / time since (ambush window)
+  colsBroken: 0,
+  crouchUI: false,
   xray: false, hasTools: false, hasKey: false, upper: false,
   introDone: false, awake: false,
   hunt: { t: 0, next: 1e9 }, // hidden-room search: time in this corridor, next hint
@@ -137,7 +156,7 @@ function objectives() {
     }
     const list = {
       intro: [{ text: `استمع إلى ${TEACHER} عبر الكاميرات`, state: 'active' }],
-      fight: [{ text: 'اهزم المفصلي العملاق', state: 'active' }, { text: 'اطعن الأغشية بين حلقاته بالسكين', state: '' }, { text: 'اضربه لحظة انقضاضه لتصدّه', state: '' }, { text: 'الخطاف نحو حلقات الأعمدة', state: '' }],
+      fight: [{ text: 'اهزم المفصلي العملاق', state: 'active' }, { text: 'اطعن الأغشية بين حلقاته بالسكين', state: '' }, { text: 'اضربه لحظة انقضاضه لتصدّه', state: '' }, gallery.arena?.anchors?.length ? { text: 'الزر الأيمن: الخطاف نحو حلقات الأعمدة', state: '' } : { text: 'احذر: الأعمدة الحاملة تتحطم', state: '' }],
       death: [{ text: 'المعرض ينهار…', state: 'active' }],
       escape: [{ text: 'اخرج من باب المَخرج!', state: 'active' }],
     }[S.arena] || [];
@@ -145,13 +164,21 @@ function objectives() {
     return;
   }
   const r = curRoom(); if (!r) return;
+  if (S.prowl) {
+    ui.setObjectives([
+      { text: S.prowl.mode === 'hunt' ? 'رآك! اهرب واكسر خط نظره ثم اختبئ' : 'لا تدعه يراك: انخفض (Ctrl) وأطفئ الكشاف (Q)', state: 'active' },
+      { text: 'لا تركض… اختبئ خلف العوائق أو داخل غرفة مخفية', state: 'active' },
+      { text: 'انتظر حتى يعود إلى جحره', state: '' },
+    ]);
+    return;
+  }
   const v = r.viewedCount, n = r.exhibits.length, keyTaken = r.keyState === 'taken', solved = r.quizState === 'solved';
   const found = r.hidden.filter((h) => h.found).length, all = r.hidden.length;
   ui.setObjectives([
     { text: `🔦 ابحث عن الغرف المخفية في الممر (${toAr(found)}/${toAr(all)})`, state: found === all ? 'done' : S.upper ? '' : 'active' },
     { text: `شرّح العينات واقرأ شروحاتها (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
-    { text: r.keyState === 'hidden' ? 'ابحث عن المفتاح المخبأ في الغرف المخفية' : `خذ المفتاح من درج الخزانة في ${r.keyRoomName}`, state: keyTaken ? 'done' : v === n ? 'active' : '' },
-    { text: 'صوّب الخطاف نحو الحلقة المعلقة وانقر', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
+    { text: r.keyState === 'hidden' ? 'اقرأ كل الشروح ليتحرر قفل المفتاح' : 'ابحث بنفسك عن الدرج المفتوح في خزائن الغرف وخذ المفتاح', state: keyTaken ? 'done' : v === n ? 'active' : '' },
+    { text: 'صوّب الخطاف نحو الحلقة المعلقة واضغط الزر الأيمن', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
     { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : S.upper ? 'active' : '' },
     { text: r.last ? 'اعبر الباب إلى القاعة الكبرى' : 'اعبر الباب إلى الممر التالي', state: solved ? 'active' : '' },
   ]);
@@ -171,6 +198,7 @@ function nextLine() {
   T.i++;
   if (T.i >= T.lines.length) {
     S.talk = null; ui.subtitle(null); ui.cctvTalk(false);
+    voice.stop();
     if (T.cam) irOff();
     T.onDone?.();
     if (!S.talk) {
@@ -182,20 +210,30 @@ function nextLine() {
   }
   const raw = T.lines[T.i], line = typeof raw === 'string' ? { text: raw } : raw;
   T.dur = line.dur ?? clamp(1.4 + line.text.length * 0.06, 2.2, 7.5);
-  T.t = 0;
+  T.t = 0; T.ended = false; T.endT = 0;
   const urgent = line.urgent ?? T.urgent;
+  // His own voice in Arabic when the system has an Arabic voice; otherwise the radio murmur + subtitles.
+  const idx = T.i;
+  T.spoken = voice.speak(line.text, { urgent, onEnd: () => { if (S.talk === T && T.i === idx) { T.ended = true; T.endT = T.t; } } });
   if (T.via === 'cctv') {
     ui.subtitle(`📹 ${TEACHER} · عبر كاميرات المراقبة`, line.text, { skip: T.skip, urgent });
     ui.cctvTalk(true);
     feed.say(T.dur, urgent);
-    audio.voice(Math.min(T.dur * 0.8, 6), urgent, true, camPan());
+    if (!T.spoken) audio.voice(Math.min(T.dur * 0.8, 6), urgent, true, camPan());
   } else {
     ui.subtitle(TEACHER, line.text, { skip: T.skip, urgent });
-    if (teacher.visible && !teacher.dead) { teacher.say(T.dur * 0.85); audio.voice(Math.min(T.dur * 0.8, 6), urgent); }
+    if (teacher.visible && !teacher.dead) { teacher.say(T.dur * 0.85); if (!T.spoken) audio.voice(Math.min(T.dur * 0.8, 6), urgent); }
   }
   T.onLine?.(T.i, line);
 }
-function updateTalk(dt) { const T = S.talk; if (!T) return; T.t += dt; if (T.t >= T.dur) nextLine(); }
+// A spoken line moves on a short beat after the voice finishes (capped, in case the speech engine never
+// reports the end); a silent one after its reading time.
+function updateTalk(dt) {
+  const T = S.talk; if (!T) return;
+  T.t += dt;
+  if (T.spoken) { if ((T.ended && T.t > 0.8 && T.t - T.endT > 0.35) || T.t > T.dur * 2.2 + 2) nextLine(); }
+  else if (T.t >= T.dur) nextLine();
+}
 function skipLine() { const T = S.talk; if (T && T.skip && T.t > 0.45) nextLine(); }
 // A CCTV line queued behind whatever he is saying. During a chase he stays silent.
 function say(lines, opts = {}) {
@@ -204,7 +242,7 @@ function say(lines, opts = {}) {
   if (S.talk) { S.talkQ.push({ lines, opts: o }); return; }
   talk(lines, o);
 }
-function stopTalk() { S.talk = null; S.talkQ.length = 0; ui.subtitle(null); ui.cctvTalk(false); irOff(); cctvDown(0); }
+function stopTalk() { S.talk = null; S.talkQ.length = 0; voice.stop(); ui.subtitle(null); ui.cctvTalk(false); irOff(); cctvDown(0); }
 function tip(i) {
   if (S.talk || S.tipCD > 0 || S.fight?.sac) return;
   S.tipCD = 6.5;
@@ -213,8 +251,8 @@ function tip(i) {
 
 // ---------- CCTV: the watching camera, the feed window, the speaker ----------
 function camLabel() {
-  const n = (irI >= 0 ? irI : gallery.rig()?.active ?? 0) + 1;
-  return S.room >= COUNT ? `HALL · CAM ${n}` : `SEC ${String(Math.max(0, S.room) + 1).padStart(2, '0')} · CAM ${n}`;
+  const n = toAr((irI >= 0 ? irI : gallery.rig()?.active ?? 0) + 1);
+  return S.room >= COUNT ? `القاعة الكبرى · كاميرا ${n}` : `الممر ${toAr(String(Math.max(0, S.room) + 1).padStart(2, '0'))} · كاميرا ${n}`;
 }
 function camPan() {
   const c = gallery.rig()?.activeCam; if (!c) return 0;
@@ -312,12 +350,16 @@ function resetWorld() {
   ui.chase(false); ui.tension(0);
   ui.resetDiscoveries();
   if (ui.phoneOpen) ui.togglePhone(false);
-  ui.fightHUD(false); ui.subtitle(null); ui.letterbox(false); ui.fade(0, 0.01);
+  ui.fightHUD(false); ui.subtitle(null); ui.letterbox(false); ui.caption(null); ui.fade(0, 0.01);
+  ui.stealth(0, null); ui.crouch(false);
+  monster.groundAt = groundAt;
   Object.assign(S, {
     chase: null, fight: null, arena: null, cine: null, talk: null, pending: null, look: null, cue: newCues(),
-    stats: newStats(), powers: noPowers(), abilities: [], cd: { shell: 0, dash: 0 },
+    stats: newStats(), powers: noPowers(), abilities: [], cd: newCD(),
     hasTools: false, hasKey: false, upper: false, introDone: false, awake: false, hunt: { t: 0, next: 1e9 },
     slashCD: 0, parryCD: 0, slowT: 0, tipCD: 0, dreadT: 30, flickT: 0, msg: {},
+    intro: null, prowl: null, prowlAt: 1e9, prowlDone: true, prowlDeath: false, keyHint: { i: 0, t: 0 },
+    acidT: 0, camo: false, camoT: 9, colsBroken: 0, crouchUI: false,
   });
   tools();
   player.staminaMax = PLAYER.STAMINA; player.regenMul = 1; player.drainMul = 1; player.lockMove = false;
@@ -352,6 +394,8 @@ function startApproach() {
   if (r0.sealed) { gallery.disposeRoom(0); gallery.ensure(0); gallery.focus(0); }
   gallery.alarm.intensity = 0;
   goOutdoor(gallery.front, true);
+  engine.prewarm(gallery.room(0)?.group);
+  engine.prewarm(gallery.room(1)?.group);
   player.spawn(0, APPROACH.START_Z, 0);
   player.lockMove = false;
   S.chase = { t: 0, spawned: false, opening: true, grace: true };
@@ -362,6 +406,7 @@ function startApproach() {
 }
 
 function startGame() {
+  document.activeElement?.blur?.();   // Space must never press the focused start button again
   audio.init();
   audio.setMuted(settings.muted);
   ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc'].forEach((id) => ui.hide(id));
@@ -393,10 +438,8 @@ function enterGallery() {
   ui.setRoom(0);
   if (!S.introDone) {
     S.introDone = true;
-    const live = () => S.phase === 'play' && S.room === 0;
-    setTimeout(() => { if (live()) { r0.openCase(); audio.caseOpen(); } }, 650);
-    setTimeout(() => { if (live()) { r0.emptyCase(); giveTools(); } }, 1450);
-    setTimeout(() => { if (live() && !S.chase) startIntro(); }, 2500);
+    // The dust settles, then the entry cinematic; the emergency case and his voice come after it.
+    setTimeout(() => { if (S.phase === 'play' && S.room === 0 && !S.intro) startEntryCine(); }, 750);
   }
   objectives();
   setTimeout(() => { monster.hide(); if (S.room >= 0) gallery.disposeFront(); }, 1200);
@@ -417,6 +460,102 @@ function endIntro() {
   S.hunt.next = S.hunt.t + 35;
   S.dreadT = 25 + Math.random() * 15;
   objectives();
+}
+
+// ---------- Entry cinematic ----------
+// The first time you are inside, a film camera (never the player's body: no hands, no shadow, no model)
+// drifts through the gallery in five shots: the hall opening up, a crane over the bronze statue at the
+// crossing, a dark aisle where the hidden rooms are, the way up to the only door, and then the danger: the
+// lights fail and something enormous crosses the far end of the hall. Left click skips it (after 1 s).
+const _cl = new THREE.Vector3();
+function startEntryCine() {
+  const r = gallery.room(0); if (!r || S.intro) return;
+  const Z = (d) => r.Z(d), C = r.L.CROSS_D, MZ = LAYOUT.MZ, ST = LAYOUT.ST, A = LAYOUT.ANCHOR;
+  const shots = [
+    { dur: 3.4, cap: 'معرض المفصليات · منتصف الليل', p0: V3(0, 1.65, Z(1.4)), p1: V3(0, 2.5, Z(ST + 2.2)), l0: V3(0, 1.8, Z(14)), l1: V3(0, 3.0, Z(C)), f0: 60, f1: 54 },
+    { dur: 3.8, cap: 'القاعة الكبرى', p0: V3(-3.0, 2.3, Z(C - 5.5)), p1: V3(2.8, 6.4, Z(C + 1.8)), l0: V3(0, 1.9, Z(C)), l1: V3(0, 1.5, Z(C)), f0: 50, f1: 58 },
+    { dur: 3.6, cap: 'الأروقة الجانبية… حيث تختبئ الغرف', p0: V3(-5.5, 1.55, Z(C + 3.4)), p1: V3(-5.5, 1.7, Z(MZ - 4.6)), l0: V3(-5.4, 1.45, Z(C + 10)), l1: V3(-5.6, 1.5, Z(MZ + 2)), f0: 56, f1: 52,
+      tick: (t) => { gallery.flicker = t > 2.3 && t < 3.0 ? 0.55 : 0; } },
+    { dur: 3.2, cap: 'الطابق العلوي: الباب الوحيد إلى الأمام', p0: V3(0.9, 1.5, Z(MZ - 7.8)), p1: V3(0.3, 2.1, Z(MZ - 3.8)), l0: V3(0, 5.2, Z(MZ)), l1: V3(0, A.y, Z(A.d)), f0: 58, f1: 48 },
+    { dur: 3.9, cap: '…ولستَ وحدك هنا', p0: V3(-1.2, 1.75, Z(C + 4.6)), p1: V3(-0.9, 1.6, Z(C + 3.4)), l0: V3(0, 1.6, Z(MZ - 2.6)), l1: V3(0.7, 1.4, Z(MZ - 2.6)), f0: 50, f1: 44,
+      start: () => cineMonster(r), tick: (t, dt) => cineDanger(t, dt) },
+  ];
+  S.intro = {
+    t: 0, shot: -1, shots, total: shots.reduce((a, sh) => a + sh.dur, 0), ending: false, roar: false,
+    home: { x: player.pos.x, z: player.pos.z, yaw: player.yaw }, flash: player.flashOn,
+  };
+  player.enabled = false;
+  grapple.cancel(player);
+  vm.hide();
+  stopTalk();
+  ui.letterbox(true); ui.hint(null); ui.subtitle(null);
+  player.flash.intensity = player.flashOn ? player.flashBase * 0.5 : 0;   // a soft film light, not a torch
+  audio.setTension(0.15);
+}
+function updateEntryCine(dt) {
+  const I = S.intro, cam = engine.camera;
+  input.consumeLook();                     // the mouse does not steer the film camera
+  I.t += dt;
+  let acc = 0, i = 0;
+  while (i < I.shots.length - 1 && I.t >= acc + I.shots[i].dur) { acc += I.shots[i].dur; i++; }
+  const sh = I.shots[i], lt = I.t - acc, e = ease(clamp(lt / sh.dur, 0, 1));
+  if (i !== I.shot) { I.shot = i; ui.dip(i ? 0.45 : 0.9); ui.caption(sh.cap); gallery.flicker = 0; sh.start?.(); }
+  cam.position.lerpVectors(sh.p0, sh.p1, e);
+  cam.position.y += Math.sin(I.t * 0.9) * 0.012;                  // a hint of a handheld rig
+  _cl.lerpVectors(sh.l0, sh.l1, e);
+  cam.lookAt(_cl);
+  cam.fov = sh.f0 + (sh.f1 - sh.f0) * e; cam.updateProjectionMatrix();
+  player.pos.set(cam.position.x, 0, cam.position.z);              // lights, culling and dust follow the camera
+  sh.tick?.(lt, dt);
+  if (I.t >= I.total - 0.35) endEntryCine();
+}
+// Last shot: it crosses the far end of the hall at a walk, unaware, while the lights fail.
+function cineMonster(r) {
+  const z = r.Z(LAYOUT.MZ - 2.6);
+  monster.spawn(V3(-3.6, 0, z), V3(1, 0, 0));
+  monster.prowl([V3(9, 0, z)], V3(9, 0, z), 0);
+  S.cue = newCues();
+}
+function cineDanger(t, dt) {
+  const I = S.intro;
+  gallery.flicker = t < 0.5 ? 0 : t < 1.2 ? 0.85 : 0.62 + 0.3 * Math.sin(t * 13);
+  if (!I.roar && t > 1.0) { I.roar = true; audio.rumble(0.6, 1.6); setTimeout(() => { if (S.intro === I) audio.roar(0.7); }, 300); }
+  if (monster.state !== 'hidden') {
+    const dist = monster.update(dt, player.pos, colliders(), null);
+    monster.events.length = 0;
+    cues(dt, dist);
+  }
+}
+function endEntryCine() {
+  const I = S.intro; if (!I || I.ending) return;
+  I.ending = true;
+  ui.fade(1, 0.35);
+  setTimeout(() => {
+    if (S.intro !== I) return;
+    S.intro = null;
+    monster.hide();
+    gallery.flicker = 0;
+    player.pos.set(I.home.x, 0, I.home.z);
+    player.placeFeet(groundAt(I.home.x, I.home.z));
+    player.setLook(I.home.yaw, 0);
+    player.trauma = 0;
+    player.enabled = S.phase === 'play';
+    engine.camera.fov = PLAYER.FOV; engine.camera.updateProjectionMatrix();
+    if (player.flashOn !== I.flash) player.toggleFlash();
+    player.flash.intensity = player.flashOn ? player.flashBase : 0;
+    ui.chips(player.flashOn, S.xray);
+    ui.letterbox(false); ui.caption(null);
+    ui.fade(0, 0.7);
+    audio.setTension(0); audio.setProximity(0); ui.tension(0);
+    afterEntryCine();
+  }, 380);
+}
+// Back in your own eyes: the emergency case pops open, the tools come into your hands, he speaks.
+function afterEntryCine() {
+  const r0 = gallery.room(0), live = () => S.phase === 'play' && S.room === 0;
+  setTimeout(() => { if (live()) { r0.openCase(); audio.caseOpen(); } }, 500);
+  setTimeout(() => { if (live()) { r0.emptyCase(); giveTools(); } }, 1300);
+  setTimeout(() => { if (live() && !S.chase) startIntro(); }, 2300);
 }
 function corridorLine(i) {
   const L = STORY.corridor, line = i === COUNT - 1 ? L[L.length - 1] : L[(i - 1) % (L.length - 1)];
@@ -518,9 +657,8 @@ function openDissection(ex, r) {
 function needRoom(r) {
   const open = r.hidden.filter((h) => !h.found && h.secret);
   if (!open.length) return null;
-  const unread = (h) => r.exhibits.some((e) => e.slot === h.k && !e.viewed);
-  const keyWait = r.keyState === 'rising' || r.keyState === 'shown';
-  return (keyWait && open.find((h) => h === r.keyRoom)) || open.find(unread) || open.find((h) => h === r.keyRoom) || open[0];
+  const unread = (h) => r.exhibits.some((e) => e.room === h.k && !e.viewed);
+  return open.find(unread) || open[0];
 }
 function hint(r, h) {
   const sec = h.secret;
@@ -541,7 +679,8 @@ function updateHunt(dt) {
   H.t += dt;
   const here = r.roomAt(player.pos.x, player.pos.z);
   if (here && !here.found) foundRoom(r, here);
-  if (S.upper || S.talk || S.chase || H.t < H.next) return;
+  updateKeySearch(r, here, dt);
+  if (S.upper || S.talk || S.chase || S.prowl || H.t < H.next) return;
   const need = needRoom(r);
   H.next = H.t + (need ? 55 : 30);
   if (need) hint(r, need);
@@ -563,16 +702,49 @@ function openSecret(r, sec) {
 function revealKey(r) {
   r.revealKey();
   gallery.aimKeySpot(r);
+  // The click is heard from wherever the cabinet is (softened), the camera never points at it.
   const p = r.keyPos, dx = p.x - player.pos.x, dz = p.z - player.pos.z, l = Math.hypot(dx, dz) || 1;
-  audio.drawerOpen(clamp((dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw)) / l, -1, 1));
+  audio.drawerOpen(clamp((dx * Math.cos(player.yaw) - dz * Math.sin(player.yaw)) / l, -1, 1) * 0.5);
   setTimeout(() => audio.keyAppear(), 900);
-  const line = STORY.keyFound.replace('{r}', r.keyRoomName);
-  say([line]);
-  ui.message(line, true);
+  say([STORY.keyFound]);
+  ui.message(STORY.messages.keyFound, true);
+  S.keyHint = { i: 0, t: 0 };
   objectives();
+}
+// While the drawer is open: the brass key gleams only when your torch beam falls on it, and now and then
+// he remembers a little more (the general tip, then the side, then front / back, then the camera that sees
+// that room's entrance), never while you are already in the right room.
+const KEY_HINT_AT = [40, 80, 125, 175];
+function updateKeySearch(r, here, dt) {
+  if (r.keyState !== 'rising' && r.keyState !== 'shown') { r.keyGlint = 0; return; }
+  const kp = r.keyPos, cam = engine.camera;
+  let g = 0;
+  if (player.flashOn && kp) {
+    _toM.set(kp.x - cam.position.x, kp.y - cam.position.y, kp.z - cam.position.z);
+    const d = _toM.length();
+    if (d < 6.5 && d > 0.05) {
+      cam.getWorldDirection(_fwd);
+      const ang = Math.acos(clamp(_fwd.dot(_toM) / d, -1, 1));
+      if (ang < 0.38) g = (1 - ang / 0.38) * clamp(1.4 - d / 6.5, 0.3, 1);
+    }
+  }
+  r.keyGlint += (g - r.keyGlint) * (1 - Math.exp(-7 * dt));
+  const K = S.keyHint, h = r.keyRoom;
+  K.t += dt;
+  if (!h || here === h || K.i >= KEY_HINT_AT.length || K.t < KEY_HINT_AT[K.i]) return;
+  if (S.talk || S.chase || S.prowl || S.upper || S.pending) return;
+  const text = STORY.keyHints[K.i]
+    .replace('{side}', h.s < 0 ? 'الجهة اليسرى' : 'الجهة اليمنى')
+    .replace('{row}', h.row === 0 ? 'الأمامية (القريبة من مدخل الممر)' : 'الخلفية (القريبة من نهاية الممر)')
+    .replace('{c}', toAr((h.secret?.cam ?? 0) + 1));
+  const camHint = K.i === KEY_HINT_AT.length - 1 && h.secret;
+  K.i++;
+  say([{ text, dur: 5.8 }], camHint ? { cam: { i: h.secret.cam, target: h.secret.look } } : {});
+  ui.message(text, true);
 }
 function takeKey(r) {
   if (!r.takeKey()) return;
+  r.keyGlint = 0;
   audio.keyPickup();
   S.hasKey = true;
   tools();
@@ -606,6 +778,17 @@ function openQuiz(r) {
     onDone: () => { lockPointer(); solveRoom(r); },
     onClose: () => lockPointer(),
   });
+  // Behind the panel (the game is paused): the next section exists, its shaders are compiled and its
+  // textures uploaded, so nothing builds or uploads when the door opens and the alarm goes off.
+  setTimeout(warmNext, 60);
+}
+function warmNext() {
+  if (S.room < 0 || S.room >= COUNT) return;
+  const nx = gallery.ensure(S.room + 1);
+  if (!nx?.group || nx._warm) return;
+  nx._warm = true;
+  if (S.xray) nx.setXray?.(true);
+  engine.prewarm(nx.group, true);
 }
 function openPC() {
   audio.pcOn();
@@ -622,7 +805,14 @@ function interact() {
   const it = hover.userData.interact, r = it.room;
   switch (it.type) {
     case 'exhibit': startDissection(it.exhibit, r, it.board); break;
-    case 'key': if (r.keyState === 'shown') takeKey(r); else if (r.keyState === 'hidden') audio.locked(); break;
+    case 'key':
+      if (r.keyState === 'shown') takeKey(r);
+      else if (r.keyState === 'hidden') { audio.locked(); ui.toast(STORY.cabinetLocked, 2600); }
+      break;
+    case 'cabinet':                       // an identical cabinet: its drawers stay locked
+      audio.locked();
+      ui.toast(r.keyState === 'hidden' ? STORY.cabinetLocked : STORY.cabinetEmpty, 2600);
+      break;
     case 'terminal': openQuiz(r); break;
     case 'door': if (!r.arena && r.doorState === 'locked') openQuiz(r); break;
     case 'pc': openPC(); break;
@@ -634,8 +824,10 @@ function interact() {
 // Quiz solved: the vault door grinds open, the alarm swells… and the building answers.
 function solveRoom(r) {
   stopTalk();
+  if (S.prowl) endProwl(true);
+  if (!gallery.room(S.room + 1)) warmNext();   // normally built when the quiz panel opened
   r.setSolved();
-  r.openDoor();
+  if (r.doorState === 'locked') r.openDoor();
   audio.doorOpen();
   audio.alarmStart(r.last ? 2 : 1);
   audio.setTension(1);
@@ -699,6 +891,164 @@ function spawnMonster() {
   ui.flash(0.25);
 }
 
+// ---------- Stealth: it prowls the corridor ----------
+// In some corridors, while you search the ground floor, it squeezes out of the wall at the end of the nave
+// and walks the hall unaware of you. It notices you by sight (a cone in front of its head, blocked by walls,
+// columns and tall furniture; crouched, you also hide behind low cover) and by sound (your noise: a sprint
+// or a landing carries far, walking less, crouched and still nothing). Light counts: in the dark aisles or
+// crouched it barely makes you out, a lit torch gives you away. Its awareness rises while it notices you:
+// at SUSPECT it comes over to look, at 1 (and you in sight) it hunts. Out of its sight long enough (crouched
+// in a corner, in a hidden room, up on the mezzanine) it loses you, searches there, and in the end goes back
+// into its hole. Crouch (Ctrl) and watch it pass: that is the way through.
+const _sp = new THREE.Vector3();
+function maybeProwl() {
+  if (S.prowl || S.prowlDone || S.chase || S.upper || S.room < 1 || S.room >= COUNT) return;
+  if (S.hunt.t < S.prowlAt || S.talk || S.pending || grapple.active || player.air) return;
+  const r = curRoom();
+  if (!r || r.quizState === 'solved') return;
+  // Never right in front of the hole it comes out of.
+  if (Math.abs(player.pos.x) < LAYOUT.CX + 0.5 && player.pos.z < r.Z(LAYOUT.MZ - 8)) { S.prowlAt = S.hunt.t + 6; return; }
+  startProwl(r);
+}
+function startProwl(r) {
+  S.prowlDone = true;
+  S.prowl = {
+    mode: 'warn', t: 0, aware: 0, lostT: 0, chaseT: 0, hunts: 0, grace: true, said: 0, spawned: false,
+    side: player.pos.x > 0 ? -1 : 1, last: new THREE.Vector3(), room: S.room,
+  };
+  stopTalk();
+  audio.rumble(0.45, 2.4); audio.crack(0);
+  player.addTrauma(0.12);
+  gallery.flicker = 0.5;
+  talk(STORY.prowl.warn, { via: 'cctv', skip: false, urgent: true, onLine: (i) => { if (i === 1) spawnProwler(); } });
+  ui.message(STORY.messages.prowl, true);
+  objectives();
+}
+function spawnProwler() {
+  const P = S.prowl, r = curRoom();
+  if (!P || P.spawned || !r || S.phase !== 'play') return;
+  P.spawned = true; P.mode = 'calm';
+  const Z = (d) => r.Z(d), MZ = LAYOUT.MZ, s = P.side, C = r.L.CROSS_D, wallZ = Z(MZ);
+  const at = (x, d) => V3(x, 0, Z(d));
+  // Behind the wall the floor is the hall's (its body is still in the hole), not the mezzanine above.
+  monster.groundAt = (x, z) => (z < wallZ ? 0 : groundAt(x, z));
+  breach(r.group, 0, 1.3, wallZ + 0.03, 0);
+  monster.spawn(at(0, MZ - 0.9), V3(0, 0, 1));
+  monster.prowl([
+    at(0, MZ - 2.4), at(s * 2.7, C + 3.2), at(s * 2.7, C - 3.2), at(0, Math.max(LAYOUT.ST + 2.6, C - 7.5)),
+    at(-s * 2.7, C - 3.2), at(-s * 2.7, C + 3.2), at(0, MZ - 2.4),
+  ], at(0, MZ - 1.4), Math.PI);
+  fx.puff(0, 1.2, wallZ + 0.6, 50, 1.4);
+  fx.rockfall(0, wallZ + 0.8, 2.2, 1, 16, { y: 2.6, burst: 2, dir: V3(0, 0, 1) });
+  audio.crack(0); audio.rumble(0.6, 1.6);
+  S.cue = newCues();
+  ui.stealth(0, 'calm');
+}
+const prowlPan = () => clamp(((monster.headPos.x - player.pos.x) * Math.cos(player.yaw) - (monster.headPos.z - player.pos.z) * Math.sin(player.yaw)) / 6, -1, 1);
+function updateProwl(dt) {
+  const P = S.prowl;
+  if (!P) return;
+  P.t += dt;
+  if (!P.spawned) return;
+  const cols = colliders();
+  const dist = monster.update(dt, player.pos, cols, player.vel);
+  for (const ev of monster.events.splice(0)) {
+    if (ev === 'gone') { endProwl(false); return; }
+    if (ev === 'smash') smashFx();
+  }
+  if (monster.state === 'hidden') { endProwl(false); return; }
+  const head = monster.headPos, r = curRoom();
+  const dx = player.pos.x - head.x, dz = player.pos.z - head.z, d = Math.hypot(dx, dz);
+  const inRoom = !!r?.roomAt(player.pos.x, player.pos.z);
+  const away = S.upper;                       // up on the mezzanine: out of its reach and sight
+  _sp.set(player.pos.x, player.y, player.pos.z);
+  const los = !away && monster.sees(_sp, cols, player.crouched);
+  if (monster.state === 'chase') {
+    // Hunting: it keeps you while it sees you; break the line (a wall, a hidden room, cover) to lose it.
+    P.chaseT += dt;
+    const seen = los && d < STEALTH.SIGHT * 1.4 && !(inRoom && player.crouched);
+    if (seen) { P.lostT = 0; P.last.copy(player.pos); } else P.lostT += dt;
+    if (!away && !monster.disabled && dist < MONSTER.CATCH) {
+      if (P.grace) graceBite(P);
+      else { die(); return; }
+    }
+    if (P.lostT > STEALTH.LOSE_T || P.chaseT > STEALTH.CHASE_MAX) {
+      P.hunts++;
+      if (P.hunts >= 2 || P.chaseT > STEALTH.CHASE_MAX) monster.leave();
+      else monster.lose(P.last);
+      P.mode = 'lost'; P.aware = 0.4; P.lostT = 0; P.chaseT = 0;
+      audio.setTension(0.3); ui.chase(false);
+      player.drainMul = 1;
+      if (!S.talk) talk([STORY.prowl.lost], { via: 'cctv', skip: false });
+      objectives();
+    }
+  } else if (monster.state === 'prowl' || monster.state === 'search') {
+    // Sight: in its cone (or right beside it), in line of sight, scaled by light, crouch and distance.
+    const ang = Math.abs(wrap(Math.atan2(dx, dz) - monster.heading - monster.headYaw));
+    let vis = 0;
+    if (los && d < STEALTH.SIGHT && (ang < STEALTH.FOV || d < STEALTH.FEEL)) {
+      const light = player.flashOn ? STEALTH.FLASH_VIS : clamp(0.35 + 0.65 * ambientAt(player.pos.x, player.pos.z), 0.2, 1) * (inRoom ? STEALTH.DARK_VIS : 1);
+      vis = light * (player.crouched ? STEALTH.CROUCH_VIS : 1) * clamp(1.15 - d / STEALTH.SIGHT, 0, 1);
+    }
+    // Hearing: how far your noise carries.
+    const reach = STEALTH.HEAR * player.noise;
+    const hear = !away && player.noise > 0.1 && d < reach ? (1 - d / reach) * player.noise * 0.8 : 0;
+    const stim = Math.max(vis, hear);
+    if (stim > 0.04) { P.aware = Math.min(1, P.aware + stim * STEALTH.RISE * dt); P.last.copy(player.pos); }
+    else P.aware = Math.max(0, P.aware - STEALTH.FALL * dt);
+    if (P.aware >= 1 && (vis > 0.02 || d < STEALTH.FEEL)) huntPlayer(P);
+    else if (P.aware >= STEALTH.SUSPECT && stim > 0.04) {
+      if (P.mode !== 'suspect') {
+        P.mode = 'suspect';
+        audio.growl(0.45, prowlPan());
+        if (!S.talk) talk([{ text: STORY.prowl.suspect[P.said++ % STORY.prowl.suspect.length], dur: 2.2 }], { via: 'cctv', skip: false, urgent: true });
+      }
+      monster.investigate(P.last);
+    } else if (P.mode === 'suspect' && P.aware < STEALTH.SUSPECT * 0.6) P.mode = 'calm';
+    if (P.mode === 'lost' && P.aware < 0.2) P.mode = 'calm';
+  }
+  // Tension, spatial cues and the meter.
+  const hunting = monster.state === 'chase', leaving = monster.state === 'leave' || monster.state === 'burrow';
+  const tk = clamp(1 - (dist - MONSTER.CATCH) / 15, 0, 1);
+  ui.tension(hunting ? tk : tk * 0.55);
+  audio.setProximity(hunting ? tk : tk * 0.6);
+  gallery.flicker = hunting ? Math.max(0.15, tk * 0.8) : tk * 0.25;
+  cues(dt, dist);
+  ui.stealth(hunting ? 1 : P.aware, hunting ? 'hunt' : leaving ? 'lost' : P.mode === 'warn' ? 'calm' : P.mode);
+}
+function huntPlayer(P) {
+  P.mode = 'hunt'; P.lostT = 0; P.chaseT = 0;
+  monster.hunt();
+  audio.roar(0.85); audio.setTension(1);
+  player.addTrauma(0.3);
+  ui.chase(true); ui.flash(0.12);
+  adrenaline();
+  stopTalk();
+  talk([STORY.prowl.hunt], { via: 'cctv', skip: false, urgent: true });
+  objectives();
+}
+// The prowl is over: it went back into its hole (or the corridor moved on).
+function endProwl(silent) {
+  const P = S.prowl; if (!P) return;
+  S.prowl = null;
+  monster.groundAt = groundAt;
+  if (monster.state !== 'hidden') monster.hide();
+  ui.stealth(0, null); ui.chase(false); ui.tension(0);
+  audio.setProximity(0); audio.setTension(0);
+  gallery.flicker = 0;
+  player.drainMul = 1;
+  S.hunt.next = Math.max(S.hunt.next, S.hunt.t + 25);
+  if (!silent && S.phase === 'play') say([STORY.prowl.gone]);
+  objectives();
+}
+// It plowed through furniture that had it stuck: dust, a crash, a tremor.
+function smashFx() {
+  const h = monster.headPos;
+  fx.puff(h.x, 0.8, h.z, 30, 1);
+  audio.collapseAt(prowlPan(), 0.4);
+  player.addTrauma(0.12 * gripK());
+}
+
 // Through the open door into the next corridor's landing.
 function enterNext() {
   const prevIdx = S.room, prev = curRoom();
@@ -716,6 +1066,11 @@ function enterNext() {
   if (monster.state !== 'hidden' && monster.headPos.z < prev.z1 + 4) { monster.pin(); audio.roar(0.5); }
   S.chase = null; S.upper = false; S.hasKey = false; S.msg = {};
   S.hunt = { t: 0, next: 50 };
+  // It comes out to prowl in every odd corridor and sometimes in the others, at a random moment.
+  if (S.prowl) endProwl(true);
+  S.prowlDone = !(S.room % 2 === 1 || Math.random() < 0.35);
+  S.prowlAt = STEALTH.AT[0] + Math.random() * (STEALTH.AT[1] - STEALTH.AT[0]);
+  S.keyHint = { i: 0, t: 0 };
   player.drainMul = 1;
   tools();
   gallery.alarm.intensity = 0; gallery.flicker = 0;
@@ -726,11 +1081,11 @@ function enterNext() {
   const idx = S.room;
   setTimeout(() => { if (S.phase === 'play' && S.room === idx && !S.chase) say([corridorLine(idx)]); }, 1700);
   atmos.setOutdoor(false);
+  // The section after this one is no longer built here (building a section takes a few hundred ms: it
+  // was the freeze right after the door): it is built behind the quiz panel of this corridor (warmNext).
   setTimeout(() => {
     monster.hide();
     gallery.disposeRoom(prevIdx);
-    const nr = gallery.ensure(S.room + 1);
-    if (S.xray) nr?.setXray?.(true);
     gallery.updatePCs(ui.discovered.size, ui.allExhibits.length);
   }, 900);
 }
@@ -753,7 +1108,7 @@ function enterArena() {
   gallery.alarm.intensity = 0; gallery.flicker = 0;
   gallery.focus(COUNT);
   ui.setRoom(COUNT);
-  setTimeout(() => { monster.hide(); gallery.disposeRoom(COUNT - 1); gallery.ensure(COUNT + 1); }, 900);
+  setTimeout(() => { monster.hide(); gallery.disposeRoom(COUNT - 1); const ext = gallery.ensure(COUNT + 1); if (ext?.group) engine.prewarm(ext.group); }, 900);
   player.drainMul = 1;
   teacher.show(false);
   S.arena = 'intro';
@@ -784,7 +1139,8 @@ function startFight(retry) {
   S.arena = 'fight';
   S.fight = { hp: PLAYER.HP, sinceHit: 9, toughUsed: false, bit: false, tipT: 8, retry, sac: null };
   S.cue = newCues();
-  S.cd = { shell: 0, dash: 0 };
+  S.cd = newCD();
+  S.acidT = 0; S.camo = false; S.camoT = 9;
   // It smashes through the side wall of the hall, opposite you.
   const s = player.pos.x > 0 ? -1 : 1, z = A.Z(16);
   const pos = new THREE.Vector3(s * (ARENA.W / 2 - 0.6), 0, z), dir = new THREE.Vector3(-s, 0, 0);
@@ -820,13 +1176,17 @@ function senseCue() {
 function onMonsterEvent(ev) {
   _toM.subVectors(monster.headPos, player.pos);
   const pan = clamp((_toM.x * Math.cos(player.yaw) - _toM.z * Math.sin(player.yaw)) / Math.max(1, _toM.length()), -1, 1);
-  if (ev === 'windup') { audio.windup(pan); if (S.powers.sense) senseCue(); if (Math.random() < 0.35) tip(1); }
+  if (ev === 'windup') {
+    audio.windup(pan);
+    if (S.powers.sense) senseCue();
+    if (Math.random() < 0.35) tip(S.powers.glow && S.cd.glow <= 0 && Math.random() < 0.5 ? 5 : S.powers.silk && Math.random() < 0.4 ? 7 : 1);
+  }
   else if (ev === 'lunge') audio.growl(1, pan);
   else if (ev === 'crash') {
     audio.collapseAt(0, 0.5); audio.monsterHurt(0.6);
     fx.puff(monster.headPos.x, 1.2, monster.headPos.z, 30, 0.8);
     player.addTrauma(0.3 * gripK());
-    tip(3);
+    if (!damageColumn()) tip(3);
   } else if (ev === 'grab') {          // it seizes the teacher: his cane jammed in its jaws
     const F = S.fight; if (!F?.sac) return;
     F.sac.stage = 'hold'; F.sac.t = 0; F.sac.nag = 4.5;
@@ -844,6 +1204,84 @@ function onMonsterEvent(ev) {
     if (S.fight?.sac) { S.fight.sac.stage = 'down'; setTimeout(crushTeacher, 900); }
   } else if (ev === 'dead') setTimeout(startDeathScene, 900);
 }
+// ---------- Load-bearing columns ----------
+// A charge that slams into one of the hall's columns cracks it (it leans, dust pours); a second brings it
+// down, its hook ring with it. He sees it on the cameras: if they all fall, the roof will not hold.
+function damageColumn() {
+  const A = gallery.arena;
+  if (!A?.columnNear) return false;
+  const c = A.columnNear(monster.headPos.x, monster.headPos.z, FIGHT.COL_R);
+  if (!c) return false;
+  columnFx(c, A.hitColumn(c));
+  return true;
+}
+function columnFx(c, res) {
+  if (!res) return;
+  const p = clamp(((c.x - player.pos.x) * Math.cos(player.yaw) - (c.z - player.pos.z) * Math.sin(player.yaw)) / 6, -1, 1);
+  const inFight = S.arena === 'fight' && !S.fight?.sac;
+  if (res === 'cracked') {
+    audio.crack(p); audio.rumble(0.5, 1.2);
+    fx.rockfall(c.x, c.z, 1.6, 1.6, 14, { y: ARENA.H - 1.5, big: 0.25 });
+    player.addTrauma(0.2 * gripK());
+    if (inFight && !S.talk) { S.tipCD = 6; talk([STORY.columns.crack], { via: 'cctv', skip: false, urgent: true }); }
+    return;
+  }
+  S.colsBroken++;
+  audio.crack(p); audio.beamCrash(); audio.collapseAt(p, 0.8);
+  fx.rockfall(c.x, c.z, 3, 3, 30, { y: ARENA.H - 0.6, big: 0.5 });
+  fx.puff(c.x, 3, c.z, 60, 1.6);
+  gallery.flicker = 0.95;
+  player.addTrauma(0.3 * gripK());
+  setTimeout(() => {                         // the shaft hits the floor
+    if (!S.arena) return;
+    audio.collapseAt(p, 1);
+    fx.puff(c.x, 0.8, c.z, 80, 2.4);
+    player.addTrauma(0.45 * gripK());
+  }, 1000);
+  if (inFight) { stopTalk(); S.tipCD = 6; talk([STORY.columns.broken], { via: 'cctv', skip: false, urgent: true }); objectives(); }
+}
+// The death scene: the columns it weakened give way one after another.
+function collapseColumns() {
+  const A = gallery.arena;
+  if (!A?.columns) return;
+  audio.rumble(1, 3); player.addTrauma(0.4);
+  A.columns.filter((c) => c.state === 'ok' || c.state === 'cracked').forEach((c, i) => {
+    setTimeout(() => { if (S.arena === 'death' || S.arena === 'escape') columnFx(c, A.hitColumn(c, 1)); }, 300 + i * 850);
+  });
+}
+
+// ---------- Scientific abilities in the fight ----------
+// Bioluminescent flash: switching the torch on in its face (in range, roughly facing it) dazzles it.
+function tryGlow() {
+  const F = S.fight;
+  if (!F || F.sac || S.arena !== 'fight' || !S.powers.glow || S.cd.glow > 0) return;
+  if (!['stalk', 'windup', 'recover', 'lunge'].includes(monster.state)) return;
+  const dx = monster.headPos.x - player.pos.x, dz = monster.headPos.z - player.pos.z, d = Math.hypot(dx, dz);
+  if (d > POWERS.GLOW_RANGE || Math.abs(wrap(Math.atan2(-dx, -dz) - player.yaw)) > 0.55) return;
+  S.cd.glow = cdMax('glow');
+  if (monster.state === 'windup' || monster.state === 'lunge') S.stats.parries++;
+  monster.stun(POWERS.GLOW_STUN * (1 + 0.2 * (S.powers.glow - 1)));
+  audio.xray(true); audio.monsterHurt(0.55);
+  ui.flash(0.3); ui.pulseAbility('glow');
+  player.addTrauma(0.1);
+}
+// Camouflage: crouched, moving no faster than a crouched walk, out of reach of its jaws, while it circles:
+// it loses you and circles the spot where it last saw you. Your first stab within 1.2 s is an ambush.
+function updateCamo(dt, dist) {
+  const F = S.fight;
+  const can = !!S.powers.camo && monster.alive && !F.sac && player.crouched && dist > STEALTH.FEEL
+    && player.speed < PLAYER.WALK * PLAYER.CROUCH_SPEED + 0.15 && (monster.state === 'stalk' || monster.state === 'recover');
+  if (can) {
+    if (!S.camo) { S.camo = true; monster.searchPt.set(player.pos.x, 0, player.pos.z); ui.pulseAbility('camo'); }
+    monster.blindT = 0.3;
+    S.camoT = 0;
+  } else {
+    S.camo = false;
+    S.camoT += dt;
+  }
+  ui.stealth(S.camo ? 1 : 0, S.camo ? 'camo' : null);
+}
+
 function bitePlayer() {
   const F = S.fight;
   audio.bite();
@@ -890,6 +1328,13 @@ function knifeSlash() {
 }
 // Corridor chase: a well-timed cut on the head makes it recoil (short stun, long recharge).
 function chaseParry(hit) {
+  // Striking it while it prowls: the blade rings on its armour and it turns on you.
+  if (S.prowl && monster.prowling && (monster.state === 'prowl' || monster.state === 'search')) {
+    audio.hitShell(); vm.hit(); sparks(hit.point);
+    S.prowl.aware = 1; S.prowl.last.copy(player.pos);
+    huntPlayer(S.prowl);
+    return;
+  }
   if (monster.state !== 'chase' || S.parryCD > 0) { audio.hitShell(); vm.hit(); return; }
   S.parryCD = KNIFE.PARRY_CD;
   monster.stun(KNIFE.PARRY_STUN);
@@ -906,6 +1351,8 @@ function fightHit(hit) {
     audio.parry(); audio.monsterHurt(0.8); vm.hit();
     ui.flash(0.18); player.addTrauma(0.3 * gripK());
     sparks(hit.point);
+    // Spider silk: the parry wraps its legs, slowing it for a few seconds.
+    if (S.powers.silk) { monster.web(POWERS.SILK_T * (1 + 0.25 * (S.powers.silk - 1)), POWERS.SILK_SLOW); ui.pulseAbility('silk'); audio.swish(); }
     tip(3);
     return;
   }
@@ -913,8 +1360,13 @@ function fightHit(hit) {
   let dmg = monster.state === 'grapple'
     ? FIGHT.HIT * FIGHT.SAC_MUL * (S.powers.eye ? POWERS.EYE_DMG : 1)
     : FIGHT.HIT * (hit.weak ? 1.25 : 0.35) * (stunned ? 1.6 : 1) * (hit.weak && S.powers.eye ? POWERS.EYE_DMG : 1);
+  // Camouflage ambush: the first stab right after it lost you.
+  const ambush = S.powers.camo && S.camoT < 1.2 && hit.weak && monster.state !== 'grapple';
+  if (ambush) { dmg *= POWERS.CAMO_HIT; S.camoT = 9; ui.pulseAbility('camo'); audio.monsterHurt(0.9); }
   if (!F.sac) dmg = Math.min(dmg, Math.max(0, monster.hp - monster.maxHp * 0.15)); // it lives until he comes
   const hp = monster.hurt(dmg);
+  // Formic acid: a stab in a membrane keeps burning for a few seconds.
+  if (hit.weak && S.powers.acid && hp > 0) { if (S.acidT <= 0) ui.pulseAbility('acid'); S.acidT = POWERS.ACID_T; }
   S.stats.hits++;
   ui.boss(hp / monster.maxHp, true);
   if (hit.weak) { audio.stab(true); if (hp > 0) audio.monsterHurt(0.45); } else { audio.hitShell(); sparks(hit.point); }
@@ -982,7 +1434,7 @@ function deathLines() {
   const lines = STORY.death;
   talk(lines, {
     via: 'live',
-    onLine: (i) => { if (i === lines.length - 1) teacher.dim(); },
+    onLine: (i, line) => { if (line.columns) collapseColumns(); if (i === lines.length - 1) teacher.dim(); },
     onDone: violentCollapse,
   });
 }
@@ -1080,6 +1532,7 @@ function updateCine(dt) {
 
 // ---------- Death / retry / win ----------
 function die() {
+  S.prowlDeath = !!S.prowl;
   S.phase = 'dead';
   S.stats.deaths++;
   player.enabled = false;
@@ -1088,11 +1541,14 @@ function die() {
   audio.alarmStop(); audio.roar(1); audio.setTension(0); audio.setProximity(0); audio.slowmo(false);
   ui.tension(0); ui.chase(false); ui.flash(0.8);
   input.unlock();
+  S.camo = false; ui.stealth(0, null);
   $('dead-msg').textContent = S.room < 0
     ? 'أمسك بك قبل أن تبلغ البوابة! ستبدأ المطاردة من جديد.'
-    : S.room === COUNT
-      ? 'سقطت في المواجهة. ستبدأ القتال من جديد بصحة كاملة. تذكّر: الأغشية بين حلقاته، والصدّ لحظة الانقضاض، والخطاف نحو الأعمدة.'
-      : 'ستعود إلى الطابق العلوي أمام الباب، وتُخلط أسئلته من جديد. كل ما شرّحته واكتشفته يبقى معك.';
+    : S.prowlDeath
+      ? 'أمسك بك وهو يجوب الممر. ستعود إلى أول الممر وكل ما شرّحته يبقى معك. حين يخرج: انخفض بـ Ctrl، وأطفئ الكشاف بـ Q، ولا تركض.'
+      : S.room === COUNT
+        ? 'سقطت في المواجهة. ستبدأ القتال من جديد بصحة كاملة. تذكّر: الأغشية بين حلقاته، والصدّ لحظة الانقضاض، والخطاف بالزر الأيمن نحو حلقات الأعمدة، وقدراتك العلمية.'
+        : 'ستعود إلى الطابق العلوي أمام الباب، وتُخلط أسئلته من جديد. كل ما شرّحته واكتشفته يبقى معك.';
   ui.show('screen-dead');
   ui.modal = 'dead';
 }
@@ -1106,6 +1562,19 @@ function retry() {
   if (S.room < 0) {
     startApproach();
     S.phase = 'play'; player.enabled = true; input.lock();
+    return;
+  }
+  if (S.prowlDeath) {                      // caught while it prowled: back to the foot of the stairs
+    S.prowlDeath = false;
+    endProwl(true);
+    const r = curRoom();
+    gallery.alarm.intensity = 0; gallery.flicker = 0;
+    player.spawn(0, r.Z(LAYOUT.ST + 1.2), 0);
+    S.upper = false;
+    S.phase = 'play';
+    player.enabled = true;
+    objectives();
+    input.lock();
     return;
   }
   if (S.room === COUNT) {
@@ -1155,7 +1624,8 @@ function hintFor(it) {
       const ex = it.exhibit, ok = ex.viewed ? ' ✓' : '';
       return it.board ? `📋 اقرأ الشرح: ${ex.def.name}${ok}` : `${ex.dissectable ? '🔪 شرّح' : '🖱️ افحص'}: ${ex.def.name}${ok}`;
     }
-    case 'key': return it.room.keyState === 'shown' ? '🔑 خذ المفتاح' : null;
+    case 'key': return it.room.keyState === 'shown' ? '🔑 خذ المفتاح' : it.room.keyState === 'taken' ? null : '🗄️ خزانة عينات · أدراجها مقفلة';
+    case 'cabinet': return '🗄️ خزانة عينات · أدراجها مقفلة';
     case 'terminal': return it.room.quizState === 'solved' ? '✔ تم الحل' : '🖱️ لوحة أسئلة الباب';
     case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : '🖱️ أجب عن أسئلة اللوحة لفتح الباب';
     case 'pc': return '🖥️ قاعدة بيانات المفصليات';
@@ -1183,11 +1653,22 @@ function updateHover() {
       if (!A.room.arena && S.upper) { ui.hint(null); return; }
       if (!A.ready()) ui.hint('🔒 المرساة مقفلة: خذ المفتاح أولاً');
       else if (!A.canFire(player.pos)) ui.hint('🪝 اقترب من الحلقة');
-      else { aimAnchor = ah.object; ui.hint('🪝 انقر لإطلاق الخطاف'); }
+      else { aimAnchor = ah.object; ui.hint('🪝 الزر الأيمن لإطلاق الخطاف'); }
       return;
     }
   }
   ui.hint(null);
+}
+
+// A hook ring in the crosshair, whatever else is closer (right button fires the hook).
+function anchorInSight() {
+  if (!S.hasTools || grapple.active) return null;
+  raycaster.setFromCamera(center, engine.camera);
+  raycaster.far = HOOK.RANGE;
+  const ah = raycaster.intersectObjects(gallery.anchors(), false)[0];
+  if (!ah) return null;
+  const A = ah.object.userData.anchor;
+  return !A.room.arena && S.upper ? null : ah.object;
 }
 
 // Spatial cues shared by chases and the fight: skitter, growls, heartbeat, footfall tremor, failing lights.
@@ -1233,6 +1714,7 @@ function updateChase(dt) {
   if (!c.spawned && c.t > delay) { c.spawned = true; c.opening ? spawnOpeningMonster() : spawnMonster(); }
   if (!c.spawned) return;
   const dist = monster.update(dt, player.pos, colliders(), player.vel);
+  for (const ev of monster.events.splice(0)) if (ev === 'smash') smashFx();
   if (monster.state === 'chase' && !monster.disabled && dist < MONSTER.CATCH) {
     if (c.grace) graceBite(c);
     else { die(); return; }
@@ -1258,9 +1740,22 @@ function updateFight(dt) {
   if (monster.state === 'lunge') { if (!F.bit && dist < 1.75) { F.bit = true; bitePlayer(); if (S.phase !== 'play') return; } }
   else F.bit = false;
   F.sinceHit += dt;
-  if (F.sinceHit > FIGHT.REGEN_DELAY && F.hp < PLAYER.HP) F.hp = Math.min(PLAYER.HP, F.hp + FIGHT.REGEN * dt);
+  // Moult renewal: wounds close faster and sooner.
+  const regenK = S.powers.regen ? POWERS.REGEN_MUL * (1 + 0.25 * (S.powers.regen - 1)) : 1;
+  const regenDelay = S.powers.regen ? POWERS.REGEN_DELAY : FIGHT.REGEN_DELAY;
+  if (F.sinceHit > regenDelay && F.hp < PLAYER.HP) F.hp = Math.min(PLAYER.HP, F.hp + FIGHT.REGEN * regenK * dt);
   ui.hp(F.hp / PLAYER.HP);
-  for (const k of ['shell', 'dash']) if (S.cd[k] > 0) { S.cd[k] = Math.max(0, S.cd[k] - dt); if (S.cd[k] === 0 && S.arena === 'fight') { audio.ready(); ui.pulseAbility(k); } }
+  // Formic acid burning in its wounds (it never steals the killing blow before he comes).
+  if (S.acidT > 0) {
+    S.acidT = Math.max(0, S.acidT - dt);
+    if (monster.alive) {
+      let dmg = POWERS.ACID_DPS * (1 + 0.3 * (S.powers.acid - 1)) * dt;
+      if (monster.state !== 'grapple') dmg = Math.min(dmg, Math.max(0, monster.hp - monster.maxHp * 0.15));
+      if (dmg > 0) ui.boss(monster.hurt(dmg, true) / monster.maxHp);
+    }
+  }
+  updateCamo(dt, dist);
+  for (const k of ['shell', 'dash', 'glow']) if (S.cd[k] > 0) { S.cd[k] = Math.max(0, S.cd[k] - dt); if (S.cd[k] === 0 && S.arena === 'fight') { audio.ready(); ui.pulseAbility(k); } }
   updateAbilityHUD();
   const alive = monster.alive, tk = alive ? clamp(1 - (dist - 1.5) / 12, 0, 1) : 0;
   ui.tension(tk * 0.8);
@@ -1269,7 +1764,14 @@ function updateFight(dt) {
     gallery.flicker = tk * 0.5;
     cues(dt, dist);
     F.tipT -= dt;
-    if (F.tipT <= 0) { F.tipT = 10 + Math.random() * 6; tip(Math.random() < 0.55 ? 0 : 2); }
+    if (F.tipT <= 0) {
+      F.tipT = 10 + Math.random() * 6;
+      const pool = [0, 0, 4];
+      if (gallery.arena?.anchors?.length) pool.push(2);
+      if (S.powers.camo) pool.push(6);
+      if (S.powers.glow) pool.push(5);
+      tip(pool[Math.floor(Math.random() * pool.length)]);
+    }
   }
 }
 function updateAbilityHUD() {
@@ -1277,10 +1779,13 @@ function updateAbilityHUD() {
   for (const type of POWER_ORDER) {
     const lv = S.powers[type];
     if (!lv) { st[type] = { k: 0, text: '—' }; continue; }
-    if (type === 'shell' || type === 'dash') {
+    if (type === 'shell' || type === 'dash' || type === 'glow') {
       const k = S.cd[type] > 0 ? Math.min(1, S.cd[type] / cdMax(type)) : 0;
-      st[type] = { k, text: k > 0 ? `${toAr(Math.ceil(S.cd[type]))} ث` : type === 'dash' ? 'Shift ×٢' : 'جاهز' };
+      st[type] = { k, text: k > 0 ? `${toAr(Math.ceil(S.cd[type]))} ث` : type === 'dash' ? 'Shift ×٢' : type === 'glow' ? 'Q نحوه' : 'جاهز' };
     } else if (type === 'tough') st[type] = { k: 0, text: S.fight?.toughUsed ? 'استُهلكت' : 'مفعّلة' };
+    else if (type === 'silk') st[type] = { k: 0, text: monster.webT > 0 ? 'أرجله مقيّدة' : 'مع الصدّ' };
+    else if (type === 'acid') st[type] = { k: 0, text: S.acidT > 0 ? 'يسري الحمض' : 'مع الطعن' };
+    else if (type === 'camo') st[type] = { k: 0, text: S.camo ? 'مُموَّه' : 'Ctrl + بطء' };
     else st[type] = { k: 0, text: 'مفعّلة' };
   }
   ui.updateAbilities(st);
@@ -1304,8 +1809,10 @@ function updatePlay(dt, t) {
   S.tipCD = Math.max(0, S.tipCD - dt);
   grapple.update(dt, player, engine.camera);
   if (S.cine) { updateCine(dt); return; }
+  if (S.intro) { updateEntryCine(dt); return; }
   player.update(dt, colliders());
   ui.stamina(player.staminaK, player.exhausted, player.dashT > 0);
+  if (player.crouched !== S.crouchUI) { S.crouchUI = player.crouched; ui.crouch(player.crouched); audio.crouch?.(player.crouched); }
   updateHover();
   updateTalk(dt);
   if (S.pending) {
@@ -1318,13 +1825,15 @@ function updatePlay(dt, t) {
   else if (S.room < COUNT) {
     if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
     else {
-      if (!S.chase) updateDread(dt);
+      if (!S.chase && !S.prowl) updateDread(dt);
       updateHunt(dt);
+      maybeProwl();
     }
   } else if (S.room === COUNT && S.arena === 'escape') {
     updateEscape(dt);
     if (player.pos.z < gallery.arena.z1 - 1.0) { startOutro(); return; }
   }
+  updateProwl(dt);
   updateChase(dt);
   updateFight(dt);
 }
@@ -1354,6 +1863,7 @@ engine.renderer.setAnimationLoop(() => {
     if (S.slowT === 0) audio.slowmo(false);
   }
   if (S.phase === 'title' || S.phase === 'boot') updateTitle(t);
+  voice.pause(S.phase === 'play' && !!ui.modal);
   if (simulate) updatePlay(sdt, t);
   else if (S.look && ui.modal === 'info') updateLookAt(dt);
   if (teacher.visible) {
@@ -1392,20 +1902,35 @@ engine.renderer.setAnimationLoop(() => {
   }
 });
 
-// ---------- Input wiring (left click only: interact > hook > knife) ----------
+// ---------- Input wiring ----------
+// Left button: interact > skip a line > hook (still works on a ring) > knife. Right button: the hook.
+// Space: jump. Ctrl: crouch (a toggle). Q torch, X X-ray, F phone, M mute, double Shift: dash (fight).
 input.on('click', () => {
   if (S.phase !== 'play') return;
   if (ui.modal === 'phone') { togglePhone(); return; }
   if (ui.modal) return;
   if (!input.locked) { lockPointer(); return; }
   if (S.cine) return;
+  if (S.intro) { if (S.intro.t > 1) endEntryCine(); return; }
   if (hover) { interact(); return; }
   if (S.talk?.skip && !aimAnchor) { skipLine(); return; }
   if (aimAnchor) { fireHook(aimAnchor); return; }
   knifeSlash();
 });
+let rclickToast = 0;
+input.on('rclick', () => {
+  if (S.phase !== 'play' || ui.modal || S.cine || S.intro) return;
+  if (!input.locked) { lockPointer(); return; }
+  const a = aimAnchor || anchorInSight();
+  if (a) { fireHook(a); return; }
+  if (S.hasTools && !grapple.active) {
+    audio.locked();
+    const now = performance.now();
+    if (now - rclickToast > 2500) { rclickToast = now; ui.toast('🪝 لا توجد حلقة خطاف في مرمى التصويب', 1500); }
+  }
+});
 function togglePhone() {
-  if (S.phase !== 'play' || S.cine) return;
+  if (S.phase !== 'play' || S.cine || S.intro) return;
   if (ui.modal && ui.modal !== 'phone' && ui.modal !== 'pause') return;
   if (!ui.phoneOpen) {
     if (ui.modal === 'pause') ui.hide('screen-pause');
@@ -1422,9 +1947,11 @@ input.on('key', (code) => {
   if (code === 'KeyM') toggleMute();
   if (code === 'KeyF') togglePhone();
   if (code === 'Escape' && ui.modal === 'phone') togglePhone();
-  if (S.phase !== 'play' || ui.modal) return;
-  if (code === 'KeyQ') { const on = player.toggleFlash(); audio.flashClick(on); ui.chips(on, S.xray); }
+  if (S.phase !== 'play' || ui.modal || S.cine || S.intro) return;
+  if (code === 'KeyQ') { const on = player.toggleFlash(); audio.flashClick(on); ui.chips(on, S.xray); if (on) tryGlow(); }
   if (code === 'KeyX' && S.room >= 0 && S.room < COUNT) setXray(!S.xray);
+  if (code === 'Space') player.jump();
+  if (code === 'ControlLeft' || code === 'ControlRight') player.toggleCrouch();
   if ((code === 'ShiftLeft' || code === 'ShiftRight') && S.arena === 'fight') { // double-tap Shift: dash
     const now = performance.now();
     if (now - S.lastShift < 300) { tryDash(); S.lastShift = 0; } else S.lastShift = now;
@@ -1435,9 +1962,15 @@ input.on('lock', (locked) => {
   if (S.phase === 'play' && !ui.modal) { ui.modal = 'pause'; ui.show('screen-pause'); }
 });
 
+window.addEventListener('beforeunload', (e) => {
+  if (S.phase === 'play' && !DEBUG) { e.preventDefault(); e.returnValue = ''; }
+});
+
 function toggleMute() {
   settings.muted = !settings.muted;
   audio.setMuted(settings.muted);
+  voice.setMuted(settings.muted);
+  if (S.talk) S.talk.spoken = false;     // the line goes on at reading pace
   ui.setMuteIcon(settings.muted);
   saveSettings();
 }
@@ -1462,7 +1995,7 @@ $('quality-seg').addEventListener('click', (e) => {
   [...$('quality-seg').children].forEach((b) => b.classList.toggle('on', b.dataset.q === q));
 });
 $('sens').addEventListener('input', (e) => { settings.sens = +e.target.value; input.sensitivity = settings.sens; $('sens-val').textContent = settings.sens.toFixed(1); saveSettings(); });
-$('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
+$('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); voice.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
 $('chk-fps').addEventListener('change', (e) => { settings.fps = e.target.checked; $('fps').classList.toggle('hidden', !settings.fps); saveSettings(); });
 $('chk-shake').addEventListener('change', (e) => { settings.shake = e.target.checked; player.shakeScale = settings.shake ? 1 : 0; saveSettings(); });
 $('btn-settings-close').onclick = () => {
@@ -1490,6 +2023,7 @@ if (DEBUG) {
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
+      voice, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
     },
   });
 }

@@ -204,11 +204,12 @@ export class Audio {
   // ----- game sounds -----
   // Footstep: heel strike (body thump) + surface click, toe roll a moment later, surface grit and a
   // faint ring on hard floors. Level, pitch and timing are randomised so no two steps are identical.
-  step(run = false, surface = 'tile', pan = 0, speed = 3.4) {
+  // gain < 1: crouched, rolling the foot heel to toe (near silent).
+  step(run = false, surface = 'tile', pan = 0, speed = 3.4, gain = 1) {
     if (!this.ctx) return;
     const S = STEP[surface] || STEP.tile;
     const r = () => 0.88 + Math.random() * 0.24;
-    const L = (run ? 1.0 : 0.6) * Math.min(1.25, 0.75 + speed / 12) * r();
+    const L = (run ? 1.0 : 0.6) * Math.min(1.25, 0.75 + speed / 12) * r() * gain;
     const toe = (run ? 0.05 : 0.085) * r();
     this._noise(run ? 0.1 : 0.085, { type: 'lowpass', freq: S.body * r(), q: 0.8, gain: 0.42 * L, decay: run ? 0.1 : 0.08, pan });
     this._tone((run ? 72 : 62) * r(), 0.07, { gain: 0.15 * L, slideTo: 38, pan });
@@ -576,6 +577,15 @@ export class Audio {
     o.connect(f).connect(g).connect(this.sfx); o.start(t0); o.stop(t0 + t + 0.1);
     for (let i = 0, n = Math.floor(t * 26); i < n; i++) this._noise(0.01, { type: 'bandpass', freq: 2800, q: 4, gain: 0.05, decay: 0.01, when: (i / n) * t });
     this._noise(t, { type: 'bandpass', freq: 600, q: 0.6, gain: 0.06, attack: 0.2, decay: t }); // rushing air
+  }
+  jump() { // push-off: a short scuff of the soles and a breath out
+    if (!this.ctx) return;
+    this._noise(0.06, { type: 'bandpass', freq: 1700, q: 1.2, gain: 0.08, decay: 0.06 });
+    this._noise(0.18, { type: 'bandpass', freq: 900, q: 0.8, gain: 0.05, attack: 0.02, decay: 0.18, out: this.ui });
+  }
+  crouch(down) { // cloth rustle as the knees bend (or straighten)
+    if (!this.ctx) return;
+    this._noise(0.22, { type: 'bandpass', freq: down ? 1100 : 1400, q: 0.7, gain: 0.05, attack: 0.04, decay: 0.22, out: this.ui });
   }
   land() { // feet hit the floor, knees take it, coat rustles
     this._tone(68, 0.3, { gain: 0.45, slideTo: 36 });

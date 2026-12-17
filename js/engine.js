@@ -30,6 +30,10 @@ const IRBlitShader = {
     }`,
 };
 
+// Texture slots uploaded ahead of time by prewarm() (one texture per frame).
+const onTexDispose = (e) => { e.target.userData.dead = true; };
+const TEX_KEYS = ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap', 'bumpMap', 'sheenColorMap', 'clearcoatNormalMap'];
+
 // Camera finish, applied after tone mapping (display space): lens chromatic aberration toward the
 // edges, a filmic grade (cool shadows, warm highlights, gentle S-curve), animated grain and vignette.
 const GrainShader = {
@@ -95,6 +99,7 @@ export class Engine {
     this.pip = null;          // CCTV picture-in-picture: { scene, camera, rect: {x, y, w, h} (CSS px), active, ir }
     this._irRT = null;        // night-vision target + blit (created on first use)
     this.quality = null;
+    this._warmQ = [];         // textures waiting to be uploaded (prewarm)
     this.dpr = 1;
     this._low = 0; this._high = 0;
     window.addEventListener('resize', () => this.resize());
@@ -203,7 +208,41 @@ export class Engine {
 
   setPip(pip) { this.pip = pip; }
 
+  // Freshly built object (the next section, the arena, the street outside): its shader programs are
+  // compiled in the background (KHR_parallel_shader_compile through compileAsync) and its textures are
+  // uploaded one per frame, so nothing compiles or uploads on the frame its door opens or the monster
+  // bursts in. With bloom on, programs are prepared for the composer's half-float target (the current render
+  // target only matters for the synchronous part of compileAsync, so it is restored right away).
+  // now = true: everything at once (used behind a full-screen panel, where a hitch cannot be seen).
+  prewarm(object, now = false) {
+    if (!object) return Promise.resolve();
+    const r = this.renderer, rt = r.getRenderTarget();
+    let p = null;
+    try {
+      if (this.quality?.bloom && this.composer) r.setRenderTarget(this.composer.readBuffer);
+      p = r.compileAsync(object, this.camera, this.scene);
+    } catch (e) { p = null; }
+    r.setRenderTarget(rt);
+    const tex = new Set();
+    object.traverse((o) => {
+      if (!o.material) return;
+      for (const m of [].concat(o.material)) {
+        for (const k of TEX_KEYS) { const t = m[k]; if (t && t.isTexture && !t.userData.warm) tex.add(t); }
+      }
+    });
+    tex.forEach((t) => { if (!t.userData.watch) { t.userData.watch = true; t.addEventListener('dispose', onTexDispose); } });
+    if (now) tex.forEach((t) => this._upload(t));
+    else this._warmQ.push(...tex);
+    return p ? p.catch(() => {}) : Promise.resolve();
+  }
+  _upload(t) {
+    if (t.userData.warm || t.userData.dead) return;
+    t.userData.warm = true;
+    try { this.renderer.initTexture(t); } catch (e) { /* disposed meanwhile */ }
+  }
+
   render() {
+    if (this._warmQ.length) this._upload(this._warmQ.shift());
     const ov = this.overlay, show = ov && ov.scene.visible;
     if (this.quality?.bloom && this.composer) {
       if (ov?.pass) ov.pass.enabled = !!show;

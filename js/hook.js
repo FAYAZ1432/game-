@@ -95,7 +95,7 @@ export class Grapple {
       if (k >= 1) {
         player.carry = null;
         player.pos.set(this.p2.x, 0, this.p2.z);
-        player.gy = this.p2.y;
+        player.placeFeet(this.p2.y);
         player.addTrauma(0.32);
         this.audio.land?.();
         this.vm.reel(false);

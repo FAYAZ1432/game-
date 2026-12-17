@@ -626,7 +626,7 @@ export class Town {
     // Bollards along the plaza edge (gap in the middle for the walkway).
     for (let x = 5.5; x < 21; x += 2.3) for (const s of [-1, 1]) {
       I.bollard.push(mtx(s * x, C, T.PLAZA + 0.55));
-      this.box(s * x - 0.14, s * x + 0.14, T.PLAZA + 0.41, T.PLAZA + 0.69);
+      this.box(s * x - 0.14, s * x + 0.14, T.PLAZA + 0.41, T.PLAZA + 0.69, { top: C + 0.9 });
     }
     // Benches + bins on the plaza.
     for (const s of [-1, 1]) {
@@ -634,10 +634,10 @@ export class Town {
       for (let k = 0; k < 3; k++) B.add(M.wood(), boxUV(1.9, 0.05, 0.12, 1), mtx(bx, C + 0.46, bz - 0.16 + k * 0.16));
       for (let k = 0; k < 2; k++) B.add(M.wood(), boxUV(1.9, 0.12, 0.04, 1), mtx(bx, C + 0.68 + k * 0.16, bz + 0.26, 0, 1, 1, 1, 0.15));
       for (const e of [-0.8, 0.8]) B.add(M.paint(0x1c1f22, 0.4, 0.7), new THREE.BoxGeometry(0.06, 0.45, 0.5), mtx(bx + e, C + 0.225, bz + 0.05));
-      this.box(bx - 1.0, bx + 1.0, bz - 0.35, bz + 0.35);
+      this.box(bx - 1.0, bx + 1.0, bz - 0.35, bz + 0.35, { top: C + 0.5 });
       B.add(M.paint(0x234a32, 0.5, 0.5), new THREE.CylinderGeometry(0.28, 0.25, 0.9, 16), mtx(bx + s * 1.6, C + 0.45, bz));
       B.add(M.paint(0x182a20, 0.5, 0.5), new THREE.CylinderGeometry(0.3, 0.3, 0.05, 16), mtx(bx + s * 1.6, C + 0.92, bz));
-      this.box(bx + s * 1.6 - 0.3, bx + s * 1.6 + 0.3, bz - 0.3, bz + 0.3);
+      this.box(bx + s * 1.6 - 0.3, bx + s * 1.6 + 0.3, bz - 0.3, bz + 0.3, { top: C + 0.95 });
     }
     // Facade floodlight fixture on the plaza.
     B.add(M.metal(0x222426, 0.4), new THREE.BoxGeometry(0.5, 0.25, 0.4), mtx(0, C + 0.12, -9, 0, 1, 1, 1, -0.5));
@@ -713,7 +713,7 @@ export class Town {
         const wm = mul(base, mtx(wx, 0.36, wz));
         this.inst.tire.push(wm); this.inst.rim.push(wm);
       }
-      this.box(x - 0.95, x + 0.95, z - 2.3, z + 2.3);
+      this.box(x - 0.95, x + 0.95, z - 2.3, z + 2.3, { top: suv ? 1.25 : 1.15 });
     });
     for (const k of Object.keys(g)) if (!['tire', 'rim'].includes(k)) g[k].dispose();
   }
@@ -768,7 +768,7 @@ export class Town {
       for (let z = T.BLOCK - 6 - (s > 0 ? 7 : 0); z > T.END + 6; z -= 17) {
         const x = s * (T.ROAD + 0.45);
         I.hydrant.push(mtx(x, C, z, s < 0 ? PI / 2 : -PI / 2));
-        this.box(x - 0.16, x + 0.16, z - 0.16, z + 0.16);
+        this.box(x - 0.16, x + 0.16, z - 0.16, z + 0.16, { top: C + 0.8 });
       }
       for (let z = T.CROSS - 4; z > T.END + 3; z -= 11) I.grate.push(mtx(s * (T.ROAD - 0.22), 0.012, z, PI / 2));
     }

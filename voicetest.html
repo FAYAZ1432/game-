@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>فحص صوت الأستاذ يوسف</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", Tahoma, sans-serif; background: #0d0f12; color: #e6e1d6; max-width: 760px; margin: 32px auto; padding: 0 16px; line-height: 1.7; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  .card { background: #171a1f; border: 1px solid #2a2f37; border-radius: 10px; padding: 16px; margin: 14px 0; }
+  .ok { color: #7bd88f; } .bad { color: #ff7a6b; } .muted { color: #9a958b; font-size: 14px; }
+  textarea { width: 100%; min-height: 90px; background: #0d0f12; color: inherit; border: 1px solid #333a44; border-radius: 8px; padding: 10px; font: inherit; box-sizing: border-box; }
+  button { background: #c9a24a; color: #111; border: 0; border-radius: 8px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; margin-inline-end: 8px; }
+  button.alt { background: #2a2f37; color: #e6e1d6; }
+  button:disabled { opacity: .4; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { border-bottom: 1px solid #2a2f37; padding: 6px; text-align: start; }
+  tr.chosen td { color: #c9a24a; font-weight: 700; }
+</style>
+</head>
+<body>
+  <h1>فحص صوت الأستاذ يوسف</h1>
+  <p class="muted">تفحص هذه الصفحة الأصوات العربية المتاحة في متصفحك، وتعرض الصوت الذي ستستخدمه اللعبة.</p>
+
+  <div class="card">
+    <div id="status">جارٍ البحث عن صوت عربي…</div>
+    <div id="chosen" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <textarea id="line"></textarea>
+    <p>
+      <button id="calm">انطق بنبرة هادئة</button>
+      <button id="tense" class="alt">انطق بنبرة الخطر</button>
+      <button id="stop" class="alt">إيقاف</button>
+    </p>
+    <div id="result" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <strong>الأصوات العربية المتاحة</strong>
+    <table><thead><tr><th>الاسم</th><th>اللغة</th><th>النوع</th></tr></thead><tbody id="voices"></tbody></table>
+  </div>
+
+  <div class="card muted" id="help" hidden>
+    لا يوجد صوت عربي في هذا الجهاز. لتثبيت صوت عربي:
+    <ul>
+      <li><b>Windows:</b> افتح الإعدادات، ثم الوقت واللغة، ثم الكلام، ثم إضافة أصوات، واختر العربية (السعودية). أو استخدم متصفح Edge لأصواته العربية الطبيعية.</li>
+      <li><b>Android:</b> افتح الإعدادات، ثم تحويل النص إلى كلام، ثم محرك Google، ثم تثبيت بيانات الصوت العربية.</li>
+      <li><b>macOS وiOS:</b> افتح إعدادات تسهيلات الاستخدام، ثم المحتوى المنطوق، ثم الأصوات، وأضف «مجيد» العربي.</li>
+    </ul>
+    ثم أعد تحميل الصفحة.
+  </div>
+
+  <p><a href="./" style="color:#c9a24a">العودة إلى اللعبة</a></p>
+
+<script type="module">
+import { Voice, VOICE_TEST_LINE } from './js/voice.js';
+const $ = (id) => document.getElementById(id);
+const voice = new Voice();
+$('line').value = VOICE_TEST_LINE;
+
+function render() {
+  const st = voice.status();
+  const map = { ok: ['✔ صوت عربي جاهز', 'ok'], loading: ['جارٍ البحث…', ''], none: ['✖ لا يوجد صوت عربي في هذا المتصفح', 'bad'], failed: ['✖ فشل النطق مراراً', 'bad'], unsupported: ['✖ المتصفح لا يدعم تحويل النص إلى كلام', 'bad'] };
+  $('status').textContent = map[st][0]; $('status').className = map[st][1];
+  $('chosen').textContent = st === 'ok' ? `الصوت المختار: ${voice.voiceName} (${voice.engine.lang})` : '';
+  $('help').hidden = st === 'ok' || st === 'loading';
+  ['calm', 'tense'].forEach((b) => { $(b).disabled = st !== 'ok'; });
+  $('voices').innerHTML = voice.voices().map((v) => `<tr class="${v.chosen ? 'chosen' : ''}"><td>${v.name}</td><td>${v.lang}</td><td>${v.local ? 'محلي' : 'طبيعي/عبر الإنترنت'}</td></tr>`).join('') || '<tr><td colspan="3">لا شيء</td></tr>';
+}
+function say(urgent) {
+  const t0 = performance.now();
+  $('result').textContent = 'جارٍ النطق…';
+  const ok = voice.speak($('line').value, { urgent, onEnd: () => {
+    const s = ((performance.now() - t0) / 1000).toFixed(1);
+    $('result').textContent = voice.failed ? 'تعذّر النطق.' : `انتهى النطق خلال ${s} ثانية. هل كان الكلام عربياً واضحاً ومفهوماً؟`;
+    render();
+  } });
+  if (!ok) $('result').textContent = 'لا يمكن النطق: لا يوجد صوت عربي.';
+}
+$('calm').onclick = () => say(false);
+$('tense').onclick = () => say(true);
+$('stop').onclick = () => { voice.stop(); $('result').textContent = 'أُوقف.'; };
+voice.ready.then(render);
+render();
+</script>
+</body>
+</html>

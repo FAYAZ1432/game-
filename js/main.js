@@ -22,7 +22,7 @@ import { Grapple, Reach } from './hook.js';
 import { Teacher } from './teacher.js';
 import { Preview } from './preview.js';
 import { Feed } from './cctv.js';
-import { Voice } from './voice.js';
+import { Voice, VOICE_TEST_LINE } from './voice.js';
 import { ambientAt } from './ambient.js';
 import * as M from './materials.js';
 import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY, TEACHER, groupFacts } from './content.js';
@@ -30,6 +30,7 @@ import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK
 import { shuffle, toAr, clamp } from './util.js';
 
 const $ = (id) => document.getElementById(id);
+if (/[?&]voicetest\b/.test(location.search)) location.replace('./voicetest.html');
 const DEBUG = new URLSearchParams(location.search).has('debug');
 const { MW, UP, COUNT } = ROOM;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -208,17 +209,18 @@ function nextLine() {
   T.dur = line.dur ?? clamp(1.4 + line.text.length * 0.06, 2.2, 7.5);
   T.t = 0; T.ended = false; T.endT = 0;
   const urgent = line.urgent ?? T.urgent;
-  // His own voice in Arabic when the system has an Arabic voice; otherwise the radio murmur + subtitles.
+  // His own voice in Arabic (فصحى) when the system has an Arabic voice; otherwise subtitles only, with a
+  // short radio crackle as the cue. Never a fake murmur that sounds like gibberish.
   const idx = T.i;
   T.spoken = voice.speak(line.text, { urgent, onEnd: () => { if (S.talk === T && T.i === idx) { T.ended = true; T.endT = T.t; } } });
   if (T.via === 'cctv') {
     ui.subtitle(`📹 ${TEACHER} · عبر كاميرات المراقبة`, line.text, { skip: T.skip, urgent });
     ui.cctvTalk(true);
     feed.say(T.dur, urgent);
-    if (!T.spoken) audio.voice(Math.min(T.dur * 0.8, 6), urgent, true, camPan());
+    if (!T.spoken) audio.radioTick(camPan());
   } else {
     ui.subtitle(TEACHER, line.text, { skip: T.skip, urgent });
-    if (teacher.visible && !teacher.dead) { teacher.say(T.dur * 0.85); if (!T.spoken) audio.voice(Math.min(T.dur * 0.8, 6), urgent); }
+    if (teacher.visible && !teacher.dead) teacher.say(T.dur * 0.85);
   }
   T.onLine?.(T.i, line);
 }
@@ -2055,6 +2057,17 @@ $('quality-seg').addEventListener('click', (e) => {
   [...$('quality-seg').children].forEach((b) => b.classList.toggle('on', b.dataset.q === q));
 });
 $('sens').addEventListener('input', (e) => { settings.sens = +e.target.value; input.sensitivity = settings.sens; $('sens-val').textContent = settings.sens.toFixed(1); saveSettings(); });
+// Settings: Youssef's voice status + a one-tap Arabic test line.
+function showVoiceStatus() {
+  const st = voice.status(), el = $('voice-status'), help = $('voice-help');
+  const txt = { ok: `جاهز: ${voice.voiceName}`, loading: 'جارٍ البحث عن صوت عربي…', none: 'لا يوجد صوت عربي في هذا المتصفح', failed: 'تعذّر النطق مراراً: الترجمة فقط في هذه الجلسة', unsupported: 'المتصفح لا يدعم تحويل النص إلى كلام' }[st];
+  if (el) el.textContent = txt;
+  if (help) help.classList.toggle('hidden', st === 'ok' || st === 'loading');
+  const b = $('btn-voice-test'); if (b) b.disabled = st !== 'ok';
+}
+voice.ready.then(showVoiceStatus);
+showVoiceStatus();
+$('btn-voice-test')?.addEventListener('click', () => { showVoiceStatus(); voice.speak(VOICE_TEST_LINE, { onEnd: showVoiceStatus }); });
 $('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); voice.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
 $('chk-fps').addEventListener('change', (e) => { settings.fps = e.target.checked; $('fps').classList.toggle('hidden', !settings.fps); saveSettings(); });
 $('chk-shake').addEventListener('change', (e) => { settings.shake = e.target.checked; player.shakeScale = settings.shake ? 1 : 0; saveSettings(); });

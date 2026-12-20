@@ -183,6 +183,12 @@
         <label for="vol">مستوى الصوت <span id="vol-val"></span></label>
         <input type="range" id="vol" min="0" max="1" step="0.05" value="0.8">
       </div>
+      <div class="setting">
+        <label>صوت الأستاذ يوسف</label>
+        <div id="voice-status" class="muted">جارٍ البحث عن صوت عربي…</div>
+        <button id="btn-voice-test" class="btn">اختبار النطق العربي</button>
+        <small id="voice-help" class="muted hidden">لا يوجد صوت عربي في هذا الجهاز، لذا تظهر كلمات الأستاذ ترجمةً فقط. للتثبيت: في Windows افتح الإعدادات ← الوقت واللغة ← الكلام ← إضافة أصوات ← العربية (السعودية). في Android افتح الإعدادات ← تحويل النص إلى كلام ← محرك Google ← تثبيت بيانات الصوت العربية. أو استخدم متصفح Edge لأصواته العربية الطبيعية. ثم أعد تحميل الصفحة. صفحة الفحص الكاملة: <a href="./voicetest.html" target="_blank">voicetest.html</a></small>
+      </div>
       <div class="setting row">
         <label for="chk-fps">إظهار عدّاد الفريمات</label>
         <input type="checkbox" id="chk-fps">

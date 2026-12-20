@@ -685,6 +685,12 @@ export class Audio {
     env.gain.setTargetAtTime(0.0001, end, 0.05);
     o.start(t0); jit.start(t0); n.start(t0, Math.random()); [o, jit, n].forEach((x) => x.stop(end + 0.4));
   }
+  // A short burst of radio static: the cue that a subtitle line arrived when no Arabic voice is installed.
+  radioTick(pan = 0) {
+    if (!this.ctx) return;
+    this._noise(0.09, { type: 'bandpass', freq: 2100, q: 0.8, gain: 0.07, attack: 0.003, decay: 0.09, pan });
+    this._tone(1400, 0.02, { gain: 0.03, type: 'square', when: 0.02, pan });
+  }
   // CCTV speaker keyed on: relay click, squelch and a breath of static (off: the tail of the squelch).
   cctvOn(pan = 0) {
     this._tone(2600, 0.012, { gain: 0.08, type: 'square', pan });

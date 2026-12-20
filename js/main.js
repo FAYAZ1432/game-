@@ -9,7 +9,7 @@
 // voice (Web Speech), the search for the key by hints, and the columns it smashes in the final hall.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
-import { Gallery, LAYOUT, setRunPlan } from './gallery.js';
+import { Gallery, LAYOUT, setRunPlan, setDecayQuality } from './gallery.js';
 import { loadRun, freshRun } from './runplan.js';
 import { Puzzles } from './puzzles.js';
 import { Atmos } from './atmos.js';
@@ -79,6 +79,7 @@ monster.groundAt = groundAt;
 fx.groundAt = groundAt;
 const atmos = new Atmos(engine, gallery, player);
 engine.onQuality = (q) => {
+  setDecayQuality(engine.qualityName);
   gallery.applyQuality(q);
   atmos.applyQuality(q);
   const fl = player.flash;

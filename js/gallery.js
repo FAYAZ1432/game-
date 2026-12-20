@@ -27,6 +27,8 @@ import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
 import { industrialDoor, DOOR_KINDS } from './doors.js';
 import { clueLines } from './puzzles.js';
+import { buildDecay } from './decay.js';
+import { subSeed } from './runplan.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
@@ -74,6 +76,9 @@ const PLAN_SEQ = [0, 2, 1, 3, 2, 0, 3, 1, 2, 3];
 // mechanism and locks. Without one (tests / preview) the fixed sequence below is used.
 let RUN_PLAN = null;
 export function setRunPlan(plan) { RUN_PLAN = plan; }
+// Decay layer density (litter, leaks): set from the quality preset by main.js (applies to sections built after).
+let DECAY_Q = 1;
+export function setDecayQuality(name) { DECAY_Q = name === 'low' ? 0.45 : name === 'medium' ? 0.75 : 1; }
 const secPlan = (index) => RUN_PLAN?.sections?.[index] || null;
 function planLayout(index) {
   const P = PLANS[secPlan(index)?.plan ?? PLAN_SEQ[index % PLAN_SEQ.length]], TR = P.TR, AL = P.AL;
@@ -1023,6 +1028,8 @@ class Room {
     if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); this._buildAtrium(a); this._buildGate(a); }
     grp.add(bakeStatic(a));
     this.arch = null;
+    // Years of neglect: pipes, leaks, litter (instanced, seeded by the run so it differs every playthrough).
+    buildDecay(this, { Z: (d) => this.Z(d), GX, HG, ST, MZ, UP, D, TR, AL, ALC: this.L.ALC_DOOR, DOOR_W, first: this.first }, subSeed(RUN_PLAN?.seed ?? 1, 5000 + this.index), DECAY_Q);
   }
 
   // Which candidate spot hides each room's entrance, and what disguises it (fixed per section).

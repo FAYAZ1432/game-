@@ -25,6 +25,7 @@ import { ROOM, DOOR, ATMOS, ARENA, FIGHT } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
+import { industrialDoor, DOOR_KINDS } from './doors.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
@@ -669,23 +670,26 @@ function bronzeDoor(owner, zf, y0, { exit = false } = {}) {
 // Door state machine shared by sections and the arena exit.
 const DoorMixin = {
   openDoor(fast = false) { this.doorState = 'opening'; this.doorT = 0; this.doorFast = fast; this.lockMat.emissive.setHex(0xffb000); },
+  // Poses the door leaves for open fraction k (industrial doors animate their own mechanism).
+  _poseDoor(k) {
+    if (this.doorAnim) this.doorAnim(k);
+    else this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * k * (DOOR_W / 2 + 0.05); });
+  },
   closeDoorInstant() {
     this.doorState = 'locked'; this.doorT = 0; this.lockMat.emissive.setHex(0xff2020);
-    this.leaves.forEach((l) => { l.position.x = l.userData.base; });
+    this._poseDoor(0);
     if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider);
   },
   slamDoor() { this.doorState = 'slam'; this.slamT = 0; },
   _updateDoor(dt) {
     if (this.doorState === 'opening') {
       this.doorT = Math.min(1, this.doorT + dt / (this.doorFast ? 0.55 : DOOR.OPEN_TIME));
-      const k = easeOutCubic(this.doorT);
-      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * k * (DOOR_W / 2 + 0.05); });
+      this._poseDoor(this.doorAnim ? this.doorT : easeOutCubic(this.doorT));
       if (this.doorT > DOOR.PASS_AT) { const i = this.colliders.indexOf(this.doorCollider); if (i >= 0) this.colliders.splice(i, 1); }
       if (this.doorT >= 1) { this.doorState = 'open'; this.lockMat.emissive.setHex(0x20ff60); }
     } else if (this.doorState === 'slam') {
       this.slamT = Math.min(1, this.slamT + dt / DOOR.SEAL_TIME);
-      const k = easeInCubic(this.slamT);
-      this.leaves.forEach((l) => { l.position.x = l.userData.base + Math.sign(l.userData.base) * (1 - k) * (DOOR_W / 2 + 0.05); });
+      this._poseDoor(1 - easeInCubic(this.slamT));
       if (this.slamT >= 1) { this.doorState = 'sealed'; this.lockMat.emissive.setHex(0xff2020); if (!this.colliders.includes(this.doorCollider)) this.colliders.push(this.doorCollider); }
     }
   },
@@ -1200,8 +1204,10 @@ class Room {
   }
 
   _buildDoor() {
-    const d = bronzeDoor(this, this.z1, UP);
-    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider });
+    // Industrial door; its kind comes from the run plan (seeded), else a fixed rotation by section.
+    this.doorKind = this.doorKind || DOOR_KINDS[(this.index * 3 + 1) % DOOR_KINDS.length];
+    const d = industrialDoor(this, this.z1, UP, { kind: this.doorKind, hitMat, ownGlow });
+    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider, doorAnim: d.anim, doorLever: d.lever });
     this.doorT = 0;
     this.doorState = 'locked'; // locked | opening | open | slam | sealed
     if (this.last) {
@@ -2419,8 +2425,9 @@ class Arena {
       m.scale.set(r * 1.3, r * 0.7, r); m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
     }
     // Exit door (to the street) + green exit sign.
-    const d = bronzeDoor(this, z1, 0, { exit: true });
-    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider });
+    this.doorKind = 'security';
+    const d = industrialDoor(this, z1, 0, { kind: 'security', exit: true, hitMat, ownGlow });
+    Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider, doorAnim: d.anim });
     this.lockMat.emissive.setHex(0xff2020);
     this.doorT = 0; this.doorState = 'locked';
     const tex = textTexture([{ text: 'مَخرج ←', size: 90, color: '#4dff9a', weight: 900 }], { w: 512, h: 160, border: '#4dff9a', bg: 'rgba(0,20,8,0.95)' });

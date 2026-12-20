@@ -332,11 +332,40 @@ export class Audio {
     setTimeout(() => A.nodes.forEach((n) => n.disconnect()), (dur + 2.6) * 1000);
   }
 
-  doorOpen() {
-    this._tone(55, 2.2, { type: 'sawtooth', gain: 0.18, slideTo: 90, attack: 0.2 });
-    this._noise(2.2, { type: 'bandpass', freq: 400, q: 2, gain: 0.15, attack: 0.2, decay: 2.2, sweepTo: 900 });
-    this.metalHit(2.3, 0.35);
-    this._noise(0.25, { type: 'highpass', freq: 5000, gain: 0.08, when: 0.05 });
+  // Door mechanisms (kind from doors.js): each has its own weight and sound. Default = the old vault slide.
+  doorOpen(kind = 'slide') {
+    if (!this.ctx) return;
+    if (kind === 'heavy') {
+      // Latch clack, a long low hinge groan, the leaves thud on their stops.
+      this.metalHit(0, 0.3);
+      this._tone(70, 2.6, { type: 'sawtooth', gain: 0.12, slideTo: 52, attack: 0.3, when: 0.15 });
+      this._noise(2.6, { type: 'bandpass', freq: 260, q: 6, gain: 0.12, attack: 0.4, decay: 2.4, sweepTo: 420, when: 0.15 });
+      for (let i = 0; i < 6; i++) this._tone(380 + Math.random() * 260, 0.18, { type: 'square', gain: 0.025, when: 0.4 + i * 0.32, slideTo: 300 });
+      this._tone(48, 0.5, { gain: 0.3, when: 3.0 }); this.metalHit(3.0, 0.4);
+    } else if (kind === 'security') {
+      // Wheel ratchet, three bolts retract, hydraulic hiss, motor lift, end clunk.
+      for (let i = 0; i < 9; i++) this._noise(0.03, { type: 'bandpass', freq: 3200, q: 4, gain: 0.08, when: i * 0.11 });
+      for (let i = 0; i < 3; i++) { this.metalHit(1.0 + i * 0.12, 0.22); }
+      this._noise(1.0, { type: 'highpass', freq: 2500, gain: 0.08, attack: 0.05, decay: 1.0, when: 1.3 });
+      this._tone(90, 3.0, { type: 'sawtooth', gain: 0.1, slideTo: 140, attack: 0.3, when: 1.4 });
+      this._noise(3.0, { type: 'bandpass', freq: 700, q: 3, gain: 0.08, attack: 0.3, decay: 3.0, when: 1.4 });
+      this.metalHit(4.4, 0.45);
+    } else if (kind === 'hook') {
+      // Winch ratchet and chain rattle while the shutter climbs, a bang at the top.
+      for (let i = 0; i < 28; i++) this._noise(0.025, { type: 'bandpass', freq: 1800 + Math.random() * 1600, q: 3, gain: 0.06 + Math.random() * 0.04, when: i * 0.13 });
+      this._tone(60, 3.6, { type: 'sawtooth', gain: 0.1, slideTo: 85, attack: 0.2 });
+      this._noise(3.6, { type: 'bandpass', freq: 500, q: 2, gain: 0.09, attack: 0.2, decay: 3.6 });
+      this.metalHit(3.8, 0.4);
+    } else {
+      // slide / keypad: a relay clunk (keypad beep), stiction squeal, rollers rumbling on the rail, end bump.
+      if (kind === 'keypad') [988, 1319].forEach((f, i) => this._tone(f, 0.08, { gain: 0.06, type: 'sine', when: i * 0.1, out: this.ui }));
+      this.metalHit(0.1, 0.2);
+      this._tone(1200, 0.35, { type: 'square', gain: 0.025, slideTo: 700, when: 0.25 });
+      this._tone(55, 2.2, { type: 'sawtooth', gain: 0.18, slideTo: 90, attack: 0.2, when: 0.25 });
+      this._noise(2.2, { type: 'bandpass', freq: 400, q: 2, gain: 0.15, attack: 0.2, decay: 2.2, sweepTo: 900, when: 0.25 });
+      this.metalHit(2.6, 0.35);
+      this._noise(0.25, { type: 'highpass', freq: 5000, gain: 0.08, when: 0.3 });
+    }
   }
   metalHit(when = 0, gain = 0.5) {
     [180, 410, 730, 1210].forEach((f, i) => this._tone(f, 0.9 - i * 0.15, { gain: gain * (0.6 - i * 0.1), when, type: 'sine' }));

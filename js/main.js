@@ -875,7 +875,7 @@ function solveRoom(r) {
   if (!gallery.room(S.room + 1)) warmNext();   // normally built when the quiz panel opened
   r.setSolved();
   if (r.doorState === 'locked') r.openDoor();
-  audio.doorOpen();
+  audio.doorOpen(r.doorKind);
   audio.alarmStart(r.last ? 2 : 1);
   audio.setTension(1);
   ui.chase(true);
@@ -1499,7 +1499,7 @@ function openExit() {
   S.arena = 'escape';
   player.lockMove = false;
   A.openDoor(true);
-  audio.doorOpen(); audio.alarmStart(2);
+  audio.doorOpen(A.doorKind); audio.alarmStart(2);
   fx.addZone({ rate: 12, w: 24, x: () => (Math.random() - 0.5) * 24, z: () => A.Z(4 + Math.random() * 26) });
   S.quakeT = 0.5;
   objectives();

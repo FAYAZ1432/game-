@@ -46,12 +46,30 @@ server.listen(0, async () => {
     for (const ent of ['front', 'dock', 'tunnel']) {
       const t = await page(browser, base + '?debug');
       await t.pg.waitForFunction(() => window.__game && window.__game.S.phase === 'title', null, { timeout: 120000 });
-      await t.pg.click('#btn-start'); await t.pg.click('.cc-start[data-ch="8"]'); await t.pg.waitForSelector(`.ent-card[data-ent="${ent}"]`, { state: 'visible' }); await t.pg.click(`.ent-card[data-ent="${ent}"]`);
+      await t.pg.click('#btn-start'); await t.pg.waitForSelector(`.ent-card[data-ent="${ent}"]`, { state: 'visible' }); await t.pg.click(`.ent-card[data-ent="${ent}"]`);
       await t.pg.waitForTimeout(5000);
       const phase = await t.pg.evaluate(() => window.__game.S.phase);
-      check(`entrance "${ent}" starts`, !t.errs.length && phase !== 'title', `phase=${phase} ${t.errs.join(' | ')}`);
+      const area = await t.pg.evaluate(() => window.__game.chapterId());
+      check(`entrance "${ent}" starts the first area`, !t.errs.length && phase === 'play' && area === 1, `phase=${phase} area=${area} ${t.errs.join(' | ')}`);
       await t.ctx.close();
     }
+
+    // 2b. Finishing an area: the lift screen offers the next area, which starts in its hall (no street chase)
+    { const t = await page(browser, base + '?debug');
+      await t.pg.waitForFunction(() => window.__game && window.__game.S.phase === 'title', null, { timeout: 120000 });
+      await t.pg.click('#btn-start'); await t.pg.click('.ent-card[data-ent="dock"]'); await t.pg.waitForTimeout(2000);
+      await t.pg.evaluate(() => window.__game.chapterComplete());
+      await t.pg.waitForSelector('#btn-chapter-next', { state: 'visible', timeout: 10000 });
+      const label = await t.pg.textContent('#btn-chapter-next');
+      await t.pg.click('#btn-chapter-next'); await t.pg.waitForTimeout(4000);
+      const st = await t.pg.evaluate(() => ({ phase: window.__game.S.phase, room: window.__game.S.room, area: window.__game.chapterId(), obj: document.getElementById('objectives').children.length }));
+      check('area complete -> lift -> next area hall', !t.errs.length && st.phase === 'play' && st.area === 2 && st.room === 0 && st.obj > 0, `${label} ${JSON.stringify(st)} ${t.errs.join(' | ')}`);
+      // Facility map: area 3 opens only now; continue resumes area 2
+      await t.pg.evaluate(() => { window.__game.S.phase = 'title'; });
+      await t.pg.evaluate(() => window.__game.openZones());
+      const map = await t.pg.evaluate(() => ({ locked: document.querySelectorAll('.chapter-card.locked').length, open: document.querySelectorAll('.cc-start').length }));
+      check('facility map locks later areas', map.open === 2 && map.locked === 6, JSON.stringify(map));
+      await t.ctx.close(); }
 
     // 3. Corrupted saves never block the boot
     { const t = await page(browser, base, {}, () => { localStorage.setItem('facility:settings', '{"schema":"biofacility","version":1,"sum":"x","data":{'); localStorage.setItem('arthropod-run-v1', 'not json'); });

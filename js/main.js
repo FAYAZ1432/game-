@@ -36,6 +36,7 @@ import { shuffle, toAr, clamp } from './util.js';
 import { BRAND, applyBrand } from './brand.js';
 import { Voice, VOICE_TEST_LINE } from './voice.js';
 import { SaveSlot } from './core/SaveManager.js';
+import { AREAS, MAIN, areaOfChapter, isFirstArea, isUnlocked, currentArea, nextArea, mainProgress } from './world/Facility.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 
 const $ = (id) => document.getElementById(id);
@@ -543,8 +544,8 @@ function restoreAbilities() {
 }
 // Start (or come back to) any corridor directly: same run layout, its own locks and puzzles, earned
 // abilities kept. Corridor 0 is the atrium: it goes through an entrance instead.
-function startAtSection(i) {
-  if (i <= 0) { showEntrances(); return; }
+function startAtSection(i, { arrival = false } = {}) {
+  if (i <= 0 && !arrival) { showEntrances(); return; }
   document.activeElement?.blur?.();
   audio.init(); audio.setMuted(settings.muted);
   ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones', 'screen-chapter-done'].forEach((id) => ui.hide(id));
@@ -574,37 +575,73 @@ function startAtSection(i) {
   engine.prewarm(r.group);
   saveProgress({ last: Math.max(chProg().last || 0, i) });
   setTimeout(() => { if (S.room >= 0) gallery.disposeFront(); }, 1200);
+  if (arrival) { setTimeout(() => { if (S.phase === 'play' && S.room === i) arrivalTalk(); }, 900); return; }
   setTimeout(() => { if (S.phase === 'play' && S.room === i) zoneIntro(i); }, 600);
   setTimeout(() => { if (S.phase === 'play' && S.room === i && !S.chase) say([corridorLine(i)]); }, 4200);
+}
+
+// ---------- The facility: one world, areas in story order (world/Facility.js) ----------
+// The street chase and the entry film happen once, at the first area; every later area is reached by the
+// freight lift and starts in its own hall with the tools already in your hands.
+const doneSet = () => new Set(CHAPTERS.filter((c) => chProg(c.id).complete).map((c) => c.id));
+const curArea = () => areaOfChapter(chapterId()) || MAIN[0];
+function arrivalTalk() {
+  const C = chapter(), A = curArea();
+  ui.caption(`${A.name} · ${A.place}`);
+  setTimeout(() => ui.caption(null), 3200);
+  talk([A.arrive, ...(C.campaign ? [] : C.intro || []), `في هذه المنطقة «${C.creature.name}». ${C.creature.hint}`], { via: 'cctv' });
+}
+function startArrival() { startAtSection(0, { arrival: true }); }
+// Enter an area from the menus: the first area through an entrance (street or side door), the others by lift.
+function enterArea(ch) {
+  useChapter(ch);
+  refreshTitle();
+  if (isFirstArea(curArea())) showEntrances(); else startArrival();
+}
+// New game: a fresh layout and empty progress; the story starts at the first area.
+function newGame() {
+  freshRun(RUN);
+  RUN.progress = {};
+  saveRun(RUN);
+  enterArea(MAIN[0].ch);
 }
 // ---------- Title menu: continue, new game (entrance), zones & chapters ----------
 // The title collapses its controls help while the entrances are shown, so the cards fit on a 720 px screen.
 function showEntrances() { $('entrance-pick').classList.remove('hidden'); $('screen-title').classList.add('picking'); ui.hide('screen-zones'); ui.show('screen-title'); }
+// Where "continue" goes: the area being played if it is not finished, else the story's current area.
+function resumeTarget() {
+  const D = doneSet(), saved = areaOfChapter(RUN.progress.chapter);
+  const A = saved && !D.has(saved.ch) && isUnlocked(saved, D) ? saved : currentArea(D);
+  return { A, last: chProg(A.ch).last || 0, any: D.size > 0 || CHAPTERS.some((c) => (chProg(c.id).last || 0) > 0) };
+}
 function refreshTitle() {
-  const id = RUN.progress.chapter || CAMPAIGN, C = CHAPTER_BY_ID[id] || CHAPTER_BY_ID[CAMPAIGN];
-  const P = chProg(C.id), last = P.last || 0;
+  const { A, last, any } = resumeTarget();
   const b = $('btn-continue');
-  if (b) { b.classList.toggle('hidden', last < 1); b.textContent = last >= 1 ? `متابعة · الفصل ${toAr(C.id)}: ${C.title} · الممر ${toAr(last + 1)}` : 'متابعة'; }
+  if (b) { b.classList.toggle('hidden', !any); b.textContent = `متابعة · ${A.name}${last >= 1 ? ` · الممر ${toAr(last + 1)}` : ''}`; }
 }
 const SRC_TAG = { book: 'الكتاب الرسمي', outside: 'إثراء من خارج الكتاب' };
 // Chapters screen: every chapter of the book, its wing, creature, lessons (with their source), progress;
 // start a chapter (then pick an entrance) or jump to any of its corridors.
-function openZones(fresh = false) {
-  S.pickFresh = fresh;
-  $('zones-title').textContent = fresh ? 'لعبة جديدة · اختر الفصل' : 'الفصول';
-  $('zones-list').innerHTML = CHAPTERS.map((C) => {
-    const P = chProg(C.id), done = new Set(P.done || []), n = C.rooms.length;
-    const pct = Math.round(Math.min(n, done.size) / n * 100);
+// Facility map: every area in story order, locked until the one before it is complete; open areas can be
+// replayed, and their corridors entered directly. The science of each area is listed as its topics.
+function openZones() {
+  const D = doneSet(), pct = Math.round(mainProgress(D) * 100);
+  $('zones-title').textContent = `خريطة المنشأة · ${toAr(pct)}٪`;
+  $('zones-list').innerHTML = AREAS.map((A) => {
+    const C = CHAPTER_BY_ID[A.ch]; if (!C) return '';
+    const open = isUnlocked(A, D), P = chProg(C.id), done = new Set(P.done || []), n = C.rooms.length;
+    if (A.secret && !open) return '';
+    const rpct = Math.round(Math.min(n, done.size) / n * 100);
     const rooms = C.rooms.map((r, i) => `<button class="room-chip ${done.has(i) ? 'done' : ''}" data-ch="${C.id}" data-room="${i}" title="${r.title}">${toAr(i + 1)}</button>`).join('');
-    return `<div class="chapter-card ${P.complete ? 'complete' : ''}" style="--acc:#${C.accent.toString(16).padStart(6, '0')}">
-      <div class="cc-head"><small>الفصل ${toAr(C.id)} · ${C.wing}</small><b>${C.title}</b><span class="cc-creature">المخلوق: ${C.creature.name}</span></div>
-      <ul class="cc-lessons">${C.lessons.map((l) => `<li>${l.title}<i>${SRC_TAG[l.src] || ''}</i></li>`).join('')}</ul>
-      <div class="cc-prog"><span style="width:${pct}%"></span></div>
-      <div class="cc-foot"><span>${P.complete ? '✔ مكتمل' : done.size ? `${toAr(done.size)} من ${toAr(n)} ممرات` : 'لم يبدأ'}</span>
-        <button class="btn primary small cc-start" data-ch="${C.id}">${fresh || !done.size ? 'ابدأ الفصل' : 'من البداية'}</button></div>
-      ${fresh ? '' : `<div class="cc-rooms">${rooms}</div>`}</div>`;
+    return `<div class="chapter-card ${P.complete ? 'complete' : ''} ${open ? '' : 'locked'}" style="--acc:#${C.accent.toString(16).padStart(6, '0')}">
+      <div class="cc-head"><small>${A.secret ? 'منطقة سرية' : `المنطقة ${toAr(MAIN.indexOf(A) + 1)}`} · ${A.place}</small><b>${open ? A.name : '🔒 ' + A.name}</b>${open ? `<span class="cc-creature">المخلوق: ${C.creature.name}</span>` : ''}</div>
+      ${open ? `<ul class="cc-lessons">${C.lessons.map((l) => `<li>${l.title}<i>${SRC_TAG[l.src] || ''}</i></li>`).join('')}</ul>` : '<p class="muted cc-locked">تُفتح بعد إكمال المنطقة السابقة.</p>'}
+      <div class="cc-prog"><span style="width:${rpct}%"></span></div>
+      <div class="cc-foot"><span>${P.complete ? '✔ مكتملة' : done.size ? `${toAr(done.size)} من ${toAr(n)} ممرات` : open ? 'لم تبدأ' : ''}</span>
+        ${open ? `<button class="btn primary small cc-start" data-ch="${C.id}">${P.complete || done.size ? 'من البداية' : 'ادخل'}</button>` : ''}</div>
+      ${open && done.size ? `<div class="cc-rooms">${rooms}</div>` : ''}</div>`;
   }).join('');
-  $('chapters-list').innerHTML = `<small class="muted">عناوين الفصول والدروس من فهرس كتاب الأحياء ١ الرسمي (${CURRICULUM_SOURCE.edition}). ${CURRICULUM_SOURCE.verified ? 'المحتوى العلمي مُطابق مع الكتاب.' : 'مطابقة المحتوى العلمي داخل الغرف مع صفحات الكتاب جارية.'} الفصل ٩ إثراء من خارج الكتاب.</small>`;
+  $('chapters-list').innerHTML = `<small class="muted">موضوعات كل منطقة من كتاب الأحياء ١ الرسمي (${CURRICULUM_SOURCE.edition}). ${CURRICULUM_SOURCE.verified ? 'المحتوى العلمي مُطابق مع الكتاب.' : 'مطابقة المحتوى العلمي داخل الغرف مع صفحات الكتاب جارية.'}</small>`;
   $('zones-list').querySelectorAll('.cc-start').forEach((b) => b.addEventListener('click', () => { audio.init(); audio.click(); pickChapter(+b.dataset.ch); }));
   $('zones-list').querySelectorAll('.room-chip').forEach((b) => b.addEventListener('click', () => { audio.init(); useChapter(+b.dataset.ch); startAtSection(+b.dataset.room); }));
   ui.show('screen-zones');
@@ -612,10 +649,8 @@ function openZones(fresh = false) {
 // A chapter chosen to start from its beginning: fresh layout for it (other chapters keep their progress).
 function pickChapter(id) {
   const keep = RUN.progress;
-  if (S.pickFresh || (chProg(id).done || []).length) { freshRun(RUN); RUN.progress = keep; RUN.progress.ch = RUN.progress.ch || {}; RUN.progress.ch[id] = {}; saveRun(RUN); }
-  useChapter(id);
-  refreshTitle();
-  showEntrances();
+  if ((chProg(id).done || []).length || chProg(id).complete) { freshRun(RUN); RUN.progress = keep; RUN.progress.ch = RUN.progress.ch || {}; RUN.progress.ch[id] = {}; saveRun(RUN); }
+  enterArea(id);
 }
 // End of a chapter (not the campaign): the freight lift takes you back up; its story file is unlocked.
 function chapterComplete() {
@@ -633,15 +668,15 @@ function chapterComplete() {
   ui.fade(1, 1.6);
   setTimeout(() => {
     ui.letterbox(false); ui.caption(null);
-    const nextC = CHAPTERS.find((c) => c.id > C.id && !chProg(c.id).complete) || CHAPTERS.find((c) => !chProg(c.id).complete);
-    $('chapter-done-num').textContent = `اكتمل الفصل ${toAr(C.id)}`;
-    $('chapter-done-title').textContent = C.title;
+    const A = curArea(), nextA = nextArea(doneSet(), C.id);
+    $('chapter-done-num').textContent = A.secret ? 'اكتملت المنطقة السرية' : `اكتملت المنطقة ${toAr(MAIN.indexOf(A) + 1)} من ${toAr(MAIN.length)}`;
+    $('chapter-done-title').textContent = A.name;
     $('chapter-done-file').textContent = C.outro;
     const secs = Math.round((performance.now() - S.stats.start) / 1000);
     $('chapter-done-stats').textContent = `الوقت ${toAr(Math.floor(secs / 60))}:${toAr(String(secs % 60).padStart(2, '0'))} · الأسئلة ${toAr(S.stats.answered)} · المكتشفات ${toAr(ui.discovered.size)} من ${toAr(ui.allExhibits.length)} · نجوتَ من «${C.creature.name}»`;
     const nb = $('btn-chapter-next');
-    nb.classList.toggle('hidden', !nextC);
-    if (nextC) { nb.textContent = `الفصل ${toAr(nextC.id)}: ${nextC.title}`; nb.onclick = () => { ui.hide('screen-chapter-done'); pickChapter(nextC.id); }; }
+    nb.classList.toggle('hidden', !nextA);
+    if (nextA) { nb.textContent = `مصعد الشحن ← ${nextA.name}`; nb.onclick = () => { ui.hide('screen-chapter-done'); enterArea(nextA.ch); }; }
     ui.show('screen-chapter-done'); ui.modal = 'win';
     S.phase = 'win';
     refreshTitle();
@@ -2477,14 +2512,16 @@ $('btn-settings-close').onclick = () => {
   else if (S.phase === 'play') input.lock();
 };
 // Title menu. New game: a fresh seeded layout and progress (if there was any), then pick an entrance.
-$('btn-start').onclick = () => { if (S.phase === 'title' || S.phase === 'win') openZones(true); };
+$('btn-start').onclick = () => { if (S.phase === 'title' || S.phase === 'win') newGame(); };
 $('btn-chapter-menu').onclick = () => { ui.hide('screen-chapter-done'); ui.modal = 'title'; S.phase = 'title'; ui.hide('hud'); ui.fade(0, 0.6); ui.show('screen-title'); refreshTitle(); };
 document.querySelectorAll('.ent-card').forEach((b) => b.addEventListener('click', () => { if (S.phase === 'title' || S.phase === 'win') startGame(b.dataset.ent); }));
 $('btn-continue').onclick = () => {
   if (S.phase !== 'title' && S.phase !== 'win') return;
-  const id = RUN.progress.chapter || CAMPAIGN;
-  useChapter(id);
-  startAtSection(chProg(id).last || 0);
+  const { A, last } = resumeTarget();
+  useChapter(A.ch);
+  if (last >= 1) startAtSection(last);
+  else if (isFirstArea(A) && !doneSet().size) showEntrances();
+  else startArrival();
 };
 $('btn-zones').onclick = () => { if (S.phase === 'title' || S.phase === 'win') openZones(); };
 $('btn-zones-close').onclick = () => ui.hide('screen-zones');
@@ -2498,13 +2535,13 @@ $('btn-resume').onclick = () => { ui.hide('screen-pause'); ui.modal = null; inpu
 // A restart from the pause menu is a new playthrough: a new seeded layout (a death retry keeps the layout).
 $('btn-restart').onclick = () => { pickChapter(chapterId()); };
 $('btn-retry').onclick = retry;
-$('btn-again').onclick = () => startGame();
+$('btn-again').onclick = () => newGame();
 
 if (DEBUG) {
   Object.assign(window, {
     __game: {
       engine, gallery, get monster() { return monster; }, player, useChapter, chapterComplete, chProg, pickChapter, spawnMonster, teacher, vm, grapple, S, ui, fx, audio, LAYOUT, feed, pip,
-      solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
+      solveRoom, startGame, newGame, enterArea, startArrival, doneSet, chapterId, chapterComplete, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
       voice, RUN, puzzles, readNote, zoneIntro, startSide, startAtSection, openZones, markDone, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,

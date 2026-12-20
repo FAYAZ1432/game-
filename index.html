@@ -6,7 +6,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>المنشأة الحيوية: الأجنحة المحظورة</title>
-  <meta name="description" content="لعبة رعب تعليمية ثلاثية الأبعاد بنظام الفصول تغطي كتاب الأحياء ١">
+  <meta name="description" content="لعبة رعب تعليمية ثلاثية الأبعاد في منشأة أبحاث واحدة مترابطة، مبنية على كتاب الأحياء ١">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%A6%82%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -147,7 +147,7 @@
       <div class="title-actions">
         <button id="btn-continue" class="btn primary hidden">متابعة</button>
         <button id="btn-start" class="btn primary">لعبة جديدة</button>
-        <button id="btn-zones" class="btn ghost">الفصول</button>
+        <button id="btn-zones" class="btn ghost">خريطة المنشأة</button>
         <button id="btn-title-settings" class="btn ghost">الإعدادات</button>
       </div>
       <div id="entrance-pick" class="entrance-pick hidden">
@@ -166,8 +166,8 @@
   <!-- Zones & chapters: start any corridor, see progress and the curriculum map -->
   <section id="screen-zones" class="screen hidden">
     <div class="panel zones">
-      <h2 id="zones-title">الفصول</h2>
-      <p class="muted">كل فصل من كتاب الأحياء ١ جناحٌ مستقل له مخلوقه وألغازه. ابدأ أي فصل، أو اقفز إلى أي ممر منه. يُحفظ تقدّم كل فصل تلقائياً.</p>
+      <h2 id="zones-title">خريطة المنشأة</h2>
+      <p class="muted">منشأة واحدة مترابطة: كل منطقة تُفتح بعد التي قبلها، ومصعد الشحن يصل بينها. يمكنك إعادة أي منطقة مفتوحة أو القفز إلى ممراتها. يُحفظ التقدم تلقائياً.</p>
       <div id="zones-list" class="chapters-grid"></div>
       <div id="chapters-list" class="chapters-list"></div>
       <div class="quiz-actions"><button id="btn-zones-close" class="btn ghost">رجوع</button></div>

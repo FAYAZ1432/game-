@@ -64,6 +64,13 @@ function chunk(text) {
     }
     if (buf.trim()) out.push({ text: buf.trim(), pause: 260 });
   }
+  // A fragment of one or two words ("هنا:", "الآن!") is merged into its neighbour: said alone it sounds
+  // clipped and unclear.
+  for (let i = 0; i < out.length; i++) {
+    if (out.length < 2 || out[i].text.length >= 12) continue;
+    if (i < out.length - 1) { out[i + 1].text = `${out[i].text} ${out[i + 1].text}`; out.splice(i, 1); i--; }
+    else { out[i - 1].text = `${out[i - 1].text} ${out[i].text}`; out[i - 1].pause = out[i].pause; out.splice(i, 1); }
+  }
   return out;
 }
 

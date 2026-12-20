@@ -50,7 +50,7 @@ applyBrand();
 const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15, voiceOn: true, vvol: 0.9, subs: true }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
 const saveSettings = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
 // Phones start on the light preset (changeable in the settings); computers keep high.
-if (isTouchDevice() && !JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}').quality) settings.quality = 'low';
+if (isTouchDevice() && !JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}').quality) { settings.quality = 'low'; settings.bright = 1.3; }   // small screens read darker
 
 // ---------- Core systems ----------
 const engine = new Engine($('scene'));
@@ -509,6 +509,8 @@ function useChapter(id) {
   if (prev !== monster) prev.hide();
   monster.groundAt = groundAt;
   gallery.disposeAll({ keepFront: true });
+  // Compile the creature's materials now (its first appearance must not hitch the chase).
+  if (!monster._warm) { monster._warm = true; const v = monster.root.visible; monster.root.visible = true; engine.prewarm(monster.root).finally?.(() => { if (monster.state === 'hidden') monster.root.visible = false; }); if (!v && monster.state === 'hidden') setTimeout(() => { if (monster.state === 'hidden') monster.root.visible = false; }, 0); }
   return C;
 }
 function saveProgress(extra = {}) {

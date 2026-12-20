@@ -14,6 +14,14 @@ OUT = os.path.join(ROOT, 'audio', 'voice')
 os.makedirs(OUT, exist_ok=True)
 voice = PiperVoice.load(sys.argv[1] if len(sys.argv) > 1 else 'ar_JO-kareem-medium.onnx')
 cfg = SynthesisConfig(length_scale=1.1, noise_scale=0.55, noise_w_scale=0.7)   # calm, slightly slow professor
+import re
+# Pausal form (الوقف): no case ending before a pause or at the end of a sentence. A sukun on the last letter
+# makes Piper drop the vowel its automatic diacritisation would add ("في الأحواضِ" -> "في الأحواضْ"),
+# and a final tanween alif is read as a long a ("جيداً" -> "جيدا").
+SUK = 'بتثجحخدذرزسشصضطظعغفقكلمنهة'
+def pausal(t):
+    t = re.sub(r'اً(?=\s*([.،؟!:؛,]|$))', 'ا', t)
+    return re.sub(r'([' + SUK + r'])(?=\s*([.،؟!:؛,]|$))', lambda m: m.group(1) + '\u0652', t)
 lines = json.load(open(os.path.join(ROOT, 'tools', 'voice-lines.json'), encoding='utf-8'))
 man_path = os.path.join(OUT, 'manifest.json')
 old = json.load(open(man_path, encoding='utf-8')).get('clips', {}) if os.path.exists(man_path) else {}
@@ -25,7 +33,7 @@ for n, item in enumerate(lines):
         clips[key] = old[key]; continue
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as w:
-        voice.synthesize_wav(text, w, syn_config=cfg)
+        voice.synthesize_wav(pausal(text), w, syn_config=cfg)
     buf.seek(0)
     with wave.open(buf, 'rb') as w:
         sr = w.getframerate(); pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32)

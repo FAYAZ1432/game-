@@ -729,6 +729,13 @@ export class Audio {
     this._tone(220, 1.6, { type: 'sine', gain: 0.04, slideTo: 880, attack: 0.5, when: 0.2 });
     this._noise(1.6, { type: 'bandpass', freq: 600, q: 2, gain: 0.08, attack: 0.4, decay: 1.6, sweepTo: 1800, when: 0.1 });
   }
+  // Motion-sensor door: a pneumatic hiss and a short motor run (open), a thud (close).
+  pneumatic(open = true) {
+    if (!this.ctx) return;
+    this._noise(0.5, { type: 'highpass', freq: 2200, gain: 0.06, attack: 0.02, decay: 0.5 });
+    this._tone(open ? 110 : 140, 0.7, { type: 'sawtooth', gain: 0.05, slideTo: open ? 160 : 90, attack: 0.05, when: 0.05 });
+    this._tone(70, 0.2, { gain: 0.12, when: 0.85 });
+  }
   // CCTV speaker keyed on: relay click, squelch and a breath of static (off: the tail of the squelch).
   cctvOn(pan = 0) {
     this._tone(2600, 0.012, { gain: 0.08, type: 'square', pan });

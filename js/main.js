@@ -9,8 +9,9 @@
 // voice (Web Speech), the search for the key by hints, and the columns it smashes in the final hall.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
-import { Gallery, LAYOUT, setRunPlan, setDecayQuality } from './gallery.js';
-import { loadRun, freshRun } from './runplan.js';
+import { Gallery, LAYOUT, setRunPlan, setDecayQuality, ENTRANCES } from './gallery.js';
+import { loadRun, freshRun, saveRun } from './runplan.js';
+import { CURRICULUM, SOURCE as CURRICULUM_SOURCE } from './curriculum.js';
 import { Puzzles } from './puzzles.js';
 import { ZONES, zoneOf } from './industry.js';
 import { Atmos } from './atmos.js';
@@ -25,7 +26,6 @@ import { Grapple, Reach } from './hook.js';
 import { Teacher } from './teacher.js';
 import { Preview } from './preview.js';
 import { Feed } from './cctv.js';
-import { Voice, VOICE_TEST_LINE } from './voice.js';
 import { ambientAt } from './ambient.js';
 import * as M from './materials.js';
 import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY, TEACHER, groupFacts } from './content.js';
@@ -40,13 +40,16 @@ const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 
 // ---------- Settings ----------
-const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15 }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
 const saveSettings = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
 
 // ---------- Core systems ----------
 const engine = new Engine($('scene'));
 const audio = new Audio();
-const voice = new Voice();                        // Professor Youssef's Arabic voice (text-to-speech)
+// Professor Youssef communicates by text only (subtitles over the CCTV feed / in person, phone messages):
+// no Web Speech API, no TTS. This stub keeps the dialogue code paths unchanged (speak() returns false, so
+// every line is shown for its reading time). voice.js stays in the repository as an optional engine layer.
+const voice = { speak: () => false, stop() {}, pause() {}, setMuted() {}, setVolume() {}, ready: Promise.resolve(false) };
 const input = new Input($('scene'));
 const ui = new UI(audio);
 const puzzles = new Puzzles(ui);
@@ -91,6 +94,7 @@ engine.onQuality = (q) => {
   if (fl.shadow.map) { fl.shadow.map.dispose(); fl.shadow.map = null; }
 };
 engine.setQuality(settings.quality);
+engine.brightness = settings.bright;
 input.sensitivity = settings.sens;
 audio.volume = settings.vol;
 audio.muted = settings.muted;
@@ -216,11 +220,11 @@ function nextLine() {
     return;
   }
   const raw = T.lines[T.i], line = typeof raw === 'string' ? { text: raw } : raw;
-  T.dur = line.dur ?? clamp(1.4 + line.text.length * 0.06, 2.2, 7.5);
+  T.dur = line.dur ?? clamp(1.6 + line.text.length * 0.065, 2.6, 8.5);   // reading time (text only)
   T.t = 0; T.ended = false; T.endT = 0;
   const urgent = line.urgent ?? T.urgent;
-  // His own voice in Arabic (فصحى) when the system has an Arabic voice; otherwise subtitles only, with a
-  // short radio crackle as the cue. Never a fake murmur that sounds like gibberish.
+  // Text only: the line is shown (CCTV subtitle / in person) for its reading time, with a short radio
+  // crackle as the cue over the CCTV. No synthesized speech.
   const idx = T.i;
   T.spoken = voice.speak(line.text, { urgent, onEnd: () => { if (S.talk === T && T.i === idx) { T.ended = true; T.endT = T.t; } } });
   if (T.via === 'cctv') {
@@ -415,18 +419,146 @@ function startApproach() {
   objectives();
 }
 
-function startGame() {
+function startGame(entrance = S.entrance || 'front') {
   document.activeElement?.blur?.();   // Space must never press the focused start button again
   audio.init();
   audio.setMuted(settings.muted);
-  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc'].forEach((id) => ui.hide(id));
+  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones'].forEach((id) => ui.hide(id));
   ui.modal = null;
   resetWorld();
-  startApproach();
+  S.sideEntry = null;
+  S.entrance = entrance;
+  RUN.progress.entrance = entrance; saveRun(RUN);
+  if (entrance === 'front') startApproach();
+  else startSide(ENTRANCES[entrance].s);
   S.phase = 'play';
   ui.show('hud');
   player.enabled = true;
   input.lock();
+}
+
+// Side entrances (loading dock / maintenance tunnel): you start inside the facility, in the room beyond
+// the vestibule wall; the street door is already sealed. Stepping into the vestibule starts the entry film.
+function startSide(s) {
+  monster.hide();
+  fx.clear();
+  S.chase = null;
+  gallery.ensure(0); gallery.ensure(1); gallery.focus(0);
+  gallery.updatePCs(ui.discovered.size, ui.allExhibits.length);
+  const r0 = gallery.room(0);
+  if (r0.sealed) { gallery.disposeRoom(0); gallery.ensure(0); gallery.focus(0); }
+  gallery.room(0).seal();
+  gallery.alarm.intensity = 0;
+  S.room = 0;
+  goIndoor(0);
+  const sp = gallery.room(0).sideSpawn[s];
+  player.spawn(sp.x, sp.z, sp.yaw);
+  player.lockMove = false;
+  S.sideEntry = { s };
+  audio.setTension(0.25);
+  ui.setRoom(0);
+  objectives();
+  engine.prewarm(gallery.room(0)?.group);
+  engine.prewarm(gallery.room(1)?.group);
+  setTimeout(() => { if (S.room >= 0) gallery.disposeFront(); }, 1200);
+}
+function updateSideEntry() {
+  const r = gallery.room(0);
+  if (!r) return;
+  r.updateSideDoors?.(timerDt, player.pos.x, player.pos.z, audio);
+  if (!S.sideEntry || S.introDone) return;
+  if (Math.abs(player.pos.x) < LAYOUT.GX - 0.6) {
+    S.introDone = true;
+    audio.slam(); player.addTrauma(0.3); audio.alarmRing(1.0);
+    setTimeout(() => { if (S.phase === 'play' && S.room === 0 && !S.intro) startEntryCine(); }, 750);
+  }
+}
+let timerDt = 0;
+// Progress of this run (saved with its seed): finished corridors, the last one reached, earned abilities.
+function saveProgress(extra = {}) {
+  const P = RUN.progress;
+  Object.assign(P, extra);
+  P.powers = { ...S.powers };
+  P.abilities = S.abilities.map((a) => a.id);
+  saveRun(RUN);
+}
+function markDone(i) {
+  const P = RUN.progress;
+  P.done = [...new Set([...(P.done || []), i])];
+  P.last = Math.max(P.last || 0, Math.min(i + 1, COUNT - 1));
+  saveProgress();
+  refreshTitle();
+}
+function restoreAbilities() {
+  const P = RUN.progress;
+  if (P.powers) Object.assign(S.powers, P.powers);
+  if (P.abilities) {
+    const all = ROOMS.flatMap((room) => room.exhibits);
+    for (const id of P.abilities) { const def = all.find((e) => e.id === id); const ab = def && ABILITY_BY_EXHIBIT[id]; if (ab && !S.abilities.some((a) => a.id === id)) S.abilities.push({ ...ab, id, from: def.name }); }
+  }
+}
+// Start (or come back to) any corridor directly: same run layout, its own locks and puzzles, earned
+// abilities kept. Corridor 0 is the atrium: it goes through an entrance instead.
+function startAtSection(i) {
+  if (i <= 0) { showEntrances(); return; }
+  document.activeElement?.blur?.();
+  audio.init(); audio.setMuted(settings.muted);
+  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones'].forEach((id) => ui.hide(id));
+  ui.modal = null;
+  resetWorld();
+  S.sideEntry = null;
+  restoreAbilities();
+  S.introDone = true; S.room = i; S.chase = null;
+  const r = gallery.ensure(i); gallery.focus(i);
+  r.seal();
+  goIndoor(i);
+  giveTools();
+  S.upper = false; S.hasKey = false; S.msg = {}; S.hunt = { t: 0, next: 50 };
+  S.prowlDone = !(zoneOf(i) === 3 || i % 2 === 1);
+  S.prowlAt = STEALTH.AT[0] + Math.random() * (STEALTH.AT[1] - STEALTH.AT[0]);
+  S.keyHint = { i: 0, t: 0 };
+  player.spawn(0, r.Z(LAYOUT.ST + 1.2), 0);
+  player.lockMove = false;
+  gallery.alarm.intensity = 0; gallery.flicker = 0;
+  ui.setRoom(i);
+  gallery.updatePCs(ui.discovered.size, ui.allExhibits.length);
+  objectives();
+  S.phase = 'play';
+  ui.show('hud');
+  player.enabled = true;
+  input.lock();
+  engine.prewarm(r.group);
+  saveProgress({ last: Math.max(RUN.progress.last || 0, i) });
+  setTimeout(() => { if (S.room >= 0) gallery.disposeFront(); }, 1200);
+  setTimeout(() => { if (S.phase === 'play' && S.room === i) zoneIntro(i); }, 600);
+  setTimeout(() => { if (S.phase === 'play' && S.room === i && !S.chase) say([corridorLine(i)]); }, 4200);
+}
+// ---------- Title menu: continue, new game (entrance), zones & chapters ----------
+function showEntrances() { $('entrance-pick').classList.remove('hidden'); ui.hide('screen-zones'); ui.show('screen-title'); }
+function refreshTitle() {
+  const P = RUN.progress, last = P.last || 0;
+  const b = $('btn-continue');
+  if (b) { b.classList.toggle('hidden', last < 1); b.textContent = last >= 1 ? `متابعة · ${ZONES[zoneOf(last)].name} · الممر ${toAr(last + 1)}` : 'متابعة'; }
+}
+function openZones() {
+  const P = RUN.progress, done = new Set(P.done || []);
+  $('zones-list').innerHTML = ROOMS.map((room, i) => `<button class="zone-card ${done.has(i) ? 'done' : ''}" data-room="${i}">
+      <small>${i === 0 ? 'القاعة المركزية' : `${ZONES[zoneOf(i)].name} · الممر ${toAr(i + 1)}`}</small>
+      <b>${room.title}</b>
+      <span class="st">${done.has(i) ? '✔ مكتملة' : i === (P.last || 0) ? '▶ آخر منطقة وصلتها' : 'غير مكتملة'}</span></button>`).join('');
+  $('chapters-list').innerHTML = CURRICULUM.map((c) => `<div class="chapter-row ${c.status}"><span>الفصل ${toAr(c.ch)}: ${c.title}${c.lessons.length ? ` · ${c.lessons.map((l) => l.title).join('، ')}` : ''}</span><span class="tag">${c.status === 'playable' ? 'قابل للعب: ممرات المنشأة' : 'جناح مغلق: بانتظار نسخة الكتاب الرسمية'}</span></div>`).join('')
+    + `<small class="muted">مصدر عناوين الفصول: فهرس عام للكتاب (${CURRICULUM_SOURCE.verified ? 'مُتحقق منه' : 'لم يُطابق بعد مع النسخة الرسمية'}).</small>`;
+  $('zones-list').querySelectorAll('.zone-card').forEach((b) => b.addEventListener('click', () => { audio.init(); startAtSection(+b.dataset.room); }));
+  ui.show('screen-zones');
+}
+// Area complete: a card over the HUD when a corridor's door is passed.
+function areaDone(i) {
+  const el = $('area-done');
+  $('area-done-title').textContent = ROOMS[i].title;
+  const r = gallery.room(i);
+  $('area-done-sub').textContent = `${ZONES[zoneOf(i)].name} · ${r?.locks?.length ? `${toAr(r.locks.length)} آلية + أسئلة الباب` : 'أسئلة الباب'}`;
+  el.classList.add('hidden'); void el.offsetWidth; el.classList.remove('hidden');
+  clearTimeout(areaDone.t); areaDone.t = setTimeout(() => el.classList.add('hidden'), 3300);
 }
 
 // Crossing the entrance: the shutter slams behind you. The emergency case pops open, the knife and the
@@ -1218,9 +1350,11 @@ function smashFx() {
 // Through the open door into the next corridor's landing.
 function enterNext() {
   const prevIdx = S.room, prev = curRoom();
-  if (prevIdx === COUNT - 1) { enterArena(); return; }
+  if (prevIdx === COUNT - 1) { markDone(prevIdx); enterArena(); return; }
   S.room++;
   const idx0 = S.room;
+  markDone(prevIdx);
+  areaDone(prevIdx);
   const next = gallery.ensure(S.room);
   prev.slamDoor();
   next.seal();
@@ -2009,6 +2143,8 @@ function updatePlay(dt, t) {
     if (S.pending.t <= 0) { const p = S.pending; S.pending = null; openDissection(p.ex, p.r); return; }
   }
   const r = curRoom();
+  timerDt = dt;
+  if (S.room === 0) updateSideEntry();
   if (S.room < 0) { if (player.pos.z < -1.5) enterGallery(); }
   else if (S.room < COUNT) {
     if (r && (r.doorState === 'open' || r.doorState === 'opening') && player.pos.z < r.z1 - 1.2) enterNext();
@@ -2187,24 +2323,12 @@ $('quality-seg').addEventListener('click', (e) => {
   [...$('quality-seg').children].forEach((b) => b.classList.toggle('on', b.dataset.q === q));
 });
 $('sens').addEventListener('input', (e) => { settings.sens = +e.target.value; input.sensitivity = settings.sens; $('sens-val').textContent = settings.sens.toFixed(1); saveSettings(); });
-// Exhibit panel: "اشرح لي" reads the explanation in Youssef's voice (only when an Arabic voice exists).
-ui.explain = null;
-voice.ready.then((ok) => { if (!ok) return; ui.explain = (text) => { stopTalk(); S.explaining = true; voice.speak(text, { onEnd: () => { S.explaining = false; } }); }; });
-ui.explainStop = () => { if (S.explaining) { S.explaining = false; voice.stop(); } };
-// Settings: Youssef's voice status + a one-tap Arabic test line.
-function showVoiceStatus() {
-  const st = voice.status(), el = $('voice-status'), help = $('voice-help');
-  const txt = { ok: `جاهز: ${voice.voiceName}`, loading: 'جارٍ البحث عن صوت عربي…', none: 'لا يوجد صوت عربي في هذا المتصفح', failed: 'تعذّر النطق مراراً: الترجمة فقط في هذه الجلسة', unsupported: 'المتصفح لا يدعم تحويل النص إلى كلام' }[st];
-  if (el) el.textContent = txt;
-  if (help) help.classList.toggle('hidden', st === 'ok' || st === 'loading');
-  const b = $('btn-voice-test'); if (b) b.disabled = st !== 'ok';
-}
-voice.ready.then(showVoiceStatus);
+ui.explain = null;   // text only: no read-aloud
 $('btn-title-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
 $('btn-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
 $('btn-pause-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
-showVoiceStatus();
-$('btn-voice-test')?.addEventListener('click', () => { showVoiceStatus(); voice.speak(VOICE_TEST_LINE, { onEnd: showVoiceStatus }); });
+$('bright').value = settings.bright; $('bright-val').textContent = Math.round(settings.bright * 100) + '٪';
+$('bright').addEventListener('input', (e) => { settings.bright = +e.target.value; engine.brightness = settings.bright; $('bright-val').textContent = Math.round(settings.bright * 100) + '٪'; saveSettings(); });
 $('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); voice.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
 $('chk-fps').addEventListener('change', (e) => { settings.fps = e.target.checked; $('fps').classList.toggle('hidden', !settings.fps); saveSettings(); });
 $('chk-shake').addEventListener('change', (e) => { settings.shake = e.target.checked; player.shakeScale = settings.shake ? 1 : 0; saveSettings(); });
@@ -2215,7 +2339,17 @@ $('btn-settings-close').onclick = () => {
   if (settingsReturn) { ui.show(settingsReturn); ui.modal = settingsReturn === 'screen-pause' ? 'pause' : settingsReturn === 'screen-title' ? 'title' : null; }
   else if (S.phase === 'play') input.lock();
 };
-$('btn-start').onclick = () => { if (S.phase === 'title' || S.phase === 'win') startGame(); };
+// Title menu. New game: a fresh seeded layout and progress (if there was any), then pick an entrance.
+$('btn-start').onclick = () => {
+  if (S.phase !== 'title' && S.phase !== 'win') return;
+  if ((RUN.progress.done || []).length || RUN.progress.last) { freshRun(RUN); setRunPlan(RUN.plan); refreshTitle(); }
+  showEntrances();
+};
+document.querySelectorAll('.ent-card').forEach((b) => b.addEventListener('click', () => { if (S.phase === 'title' || S.phase === 'win') startGame(b.dataset.ent); }));
+$('btn-continue').onclick = () => { if (S.phase === 'title' || S.phase === 'win') startAtSection(RUN.progress.last || 0); };
+$('btn-zones').onclick = () => { if (S.phase === 'title' || S.phase === 'win') openZones(); };
+$('btn-zones-close').onclick = () => ui.hide('screen-zones');
+refreshTitle();
 $('btn-title-settings').onclick = () => openSettings('screen-title');
 $('btn-settings').onclick = () => { if (S.phase === 'play' && (!ui.modal || ui.modal === 'pause')) openSettings(ui.modal === 'pause' ? 'screen-pause' : null); };
 $('btn-mute').onclick = toggleMute;
@@ -2225,7 +2359,7 @@ $('btn-resume').onclick = () => { ui.hide('screen-pause'); ui.modal = null; inpu
 // A restart from the pause menu is a new playthrough: a new seeded layout (a death retry keeps the layout).
 $('btn-restart').onclick = () => { freshRun(RUN); setRunPlan(RUN.plan); startGame(); };
 $('btn-retry').onclick = retry;
-$('btn-again').onclick = startGame;
+$('btn-again').onclick = () => startGame();
 
 if (DEBUG) {
   Object.assign(window, {
@@ -2234,7 +2368,7 @@ if (DEBUG) {
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
-      voice, RUN, puzzles, readNote, zoneIntro, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
+      voice, RUN, puzzles, readNote, zoneIntro, startSide, startAtSection, openZones, markDone, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
       reach, pullLever, leverPulled, useLeftHand, setHover: (o, pt) => { hover = o; if (pt) hoverPoint.copy(pt); },
     },
   });

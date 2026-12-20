@@ -92,6 +92,7 @@ export class Engine {
     this.fogTarget = new THREE.Color(ATMOS.FOG_IN);
     this.densityTarget = ATMOS.DENSITY_IN;
     this.exposureTarget = ATMOS.EXPOSURE_IN;
+    this.brightness = 1;      // player setting (السطوع): scales the exposure, keeps the dark/light contrast
     this.envTarget = 0.25;
 
     this.composer = null;
@@ -164,7 +165,7 @@ export class Engine {
     if (instant) {
       this.scene.fog.color.copy(this.fogTarget);
       this.scene.fog.density = this.densityTarget;
-      this.renderer.toneMappingExposure = this.exposureTarget;
+      this.renderer.toneMappingExposure = this.exposureTarget * this.brightness;
       this.scene.environmentIntensity = this.envTarget;
     }
   }
@@ -174,7 +175,7 @@ export class Engine {
     const f = this.scene.fog;
     f.color.lerp(this.fogTarget, k);
     f.density += (this.densityTarget - f.density) * k;
-    this.renderer.toneMappingExposure += (this.exposureTarget - this.renderer.toneMappingExposure) * k;
+    this.renderer.toneMappingExposure += (this.exposureTarget * this.brightness - this.renderer.toneMappingExposure) * k;
     this.scene.environmentIntensity += (this.envTarget - this.scene.environmentIntensity) * k;
     if (this.grain) this.grain.uniforms.uTime.value = t;
   }

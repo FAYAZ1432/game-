@@ -59,6 +59,15 @@ const KEY_D = MZ - 1.6;                         // nave end (spot target while t
 // Hidden room k = 0..3: [side, row] -> A (front left), B (front right), C (back left), D (back right).
 const ROOM_SIDES = [[-1, 0], [1, 0], [-1, 1], [1, 1]];
 const FACE_N = { bF: 1, bB: -1, aF: 1 };        // dressed face of that wall: +1 = toward +d, -1 = toward -d
+// The two side entrances of section 0 (the main one is the street door): doorway spans (d) in the
+// vestibule's west (s = -1, loading dock) and east (s = +1, maintenance tunnel) walls, and their height.
+const SIDE_GAP = { [-1]: [4.75, 6.05], [1]: [2.6, 3.9] };
+const SIDE_H = 2.75;
+export const ENTRANCES = {
+  front: { name: 'البوابة الرئيسية', sub: 'شارع المتحف · مطاردة في الشارع', n: 1 },
+  dock: { name: 'رصيف الشحن', sub: 'الجهة الغربية · مستودع التحميل', n: 2, s: -1 },
+  tunnel: { name: 'نفق الصيانة', sub: 'الجهة الشرقية · تحت الأرض', n: 3, s: 1 },
+};
 const ANCHOR = { y: H - 1.45, d: MZ + 0.15 };   // hook ring over the balustrade
 const LANDING_D = MZ + 1.6;                     // where the hook sets the player down
 // Floor plans. The transept and the storage alcoves move from one corridor to the next, so the four hidden
@@ -988,6 +997,16 @@ class Room {
     if (!this.first) stairs(a, z0, MW);
     // ---- stair hall + upper floor side walls; near / far walls with their doorways ----
     for (const s of [-1, 1]) for (const [d0, d1] of [[0, ST], [MZ, D]]) {
+      if (this.first && d0 === 0) {
+        // Section 0: the vestibule's side walls have the doorways of the two other entrances (dock / tunnel).
+        const [g0, g1] = SIDE_GAP[s];
+        for (const [p0, p1] of [[d0, g0], [g1, d1]]) {
+          addMesh(a, boxG(WALL, H, p1 - p0), wallM, s * (GX + HALF), H / 2, Z((p0 + p1) / 2), NC);
+          this.colliders.push(this.bx(s * GX, s * (GX + WALL), p0, p1, { wall: true }));
+        }
+        addMesh(a, boxG(WALL, H - SIDE_H, g1 - g0), wallM, s * (GX + HALF), (H + SIDE_H) / 2, Z((g0 + g1) / 2), NC);
+        continue;
+      }
       addMesh(a, boxG(WALL, H, d1 - d0), wallM, s * (GX + HALF), H / 2, Z((d0 + d1) / 2), NC);
       this.colliders.push(this.bx(s * GX, s * (GX + WALL), d0, d1, { wall: true }));
     }
@@ -1029,7 +1048,7 @@ class Room {
     this._buildStores(a);
     this._buildAnchor();
     this._buildCameras(a);
-    if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); this._buildAtrium(a); this._buildGate(a); }
+    if (this.first) { this.serviceDoor = buildServiceDoor(this, -GX, this.Z(3.6)); this._buildToolCase(); this._buildAtrium(a); this._buildGate(a); this._buildSideEntrance(a, -1); this._buildSideEntrance(a, 1); }
     grp.add(bakeStatic(a));
     this.arch = null;
     // Years of neglect: pipes, leaks, litter (instanced, seeded by the run so it differs every playthrough).
@@ -1369,6 +1388,105 @@ class Room {
       }
     }
   }
+  // ---- Side entrances of section 0 ----
+  // A room beyond the vestibule wall (x from GX + WALL outward), joined by a motion-sensor sliding door.
+  // s = -1: loading dock (concrete, a jammed roll-up shutter showing the night, pallets, amber dock lamps).
+  // s = +1: maintenance tunnel (low ceiling, pipe runs, green emergency lamps, grating, the ladder down
+  // from the manhole the player came through).
+  _buildSideEntrance(a, s) {
+    const [g0, g1] = SIDE_GAP[s], x0 = s * (GX + WALL), L = 7, x1 = s * (GX + WALL + L), xm = (x0 + x1) / 2;
+    const dock = s < 0, d0 = dock ? 0.35 : 1.5, d1 = dock ? 6.3 : 5.2, h = dock ? 4.4 : 3.0, dm = (d0 + d1) / 2;
+    const Z = (d) => this.Z(d), conc = M.concrete(), dark = M.paint(0x16181b, 0.7, 0.4), steelM = M.metal(0x3a3e43, 0.5);
+    const blk = (xa, xb, da, db, ya, yb, mat, collide = true) => {
+      addMesh(a, boxG(Math.abs(xb - xa), yb - ya, Math.abs(db - da), 2), mat, (xa + xb) / 2, (ya + yb) / 2, Z((da + db) / 2), NC);
+      if (collide) this.colliders.push(this.bx(xa, xb, da, db, { wall: true }));
+    };
+    // Shell: floor, ceiling, two long walls (along x), the outer wall, the strips of the vestibule wall around
+    // the doorway that face this room (the vestibule wall itself is built by the caller).
+    addMesh(a, boxG(L, 0.1, d1 - d0, 2), conc, xm, -0.05, Z(dm), NC);
+    addMesh(a, boxG(L, 0.1, d1 - d0, 2), dark, xm, h + 0.05, Z(dm), NC);
+    blk(x0, x1, d0 - WALL, d0, 0, h, conc); blk(x0, x1, d1, d1 + WALL, 0, h, conc);
+    blk(x1, x1 + s * WALL, d0 - WALL, d1 + WALL, 0, h, conc);
+    // Motion-sensor door: a steel leaf sliding along the room's inner wall face, hazard frame, status lamp.
+    const zc = Z((g0 + g1) / 2), w = g1 - g0, xf = x0 + s * 0.06;
+    for (const e of [g0, g1]) addMesh(a, boxG(0.18, SIDE_H + 0.1, 0.14, 1), steelM, x0 + s * 0.09, SIDE_H / 2, Z(e), NC);
+    addMesh(a, boxG(0.2, 0.2, w + 0.3, 1), steelM, x0 + s * 0.1, SIDE_H + 0.1, zc, NC);
+    addMesh(a, boxG(0.012, 0.1, w + 0.2, 1), M.stripes(), x0 + s * 0.205, SIDE_H + 0.1, zc, NC);
+    const leaf = new THREE.Group();
+    leaf.add(part(UNIT.box, M.paint(dock ? 0x6e5424 : 0x2c5a50, 0.6, 0.4), 0, SIDE_H / 2, 0, 0.07, SIDE_H - 0.02, w + 0.04));
+    leaf.add(part(UNIT.box, M.stripes(), s * 0.04, 0.22, 0, 0.01, 0.26, w));
+    leaf.add(part(UNIT.box, M.metal(0x8a8f94, 0.35), s * 0.05, 1.2, (dock ? 1 : -1) * (w / 2 - 0.18), 0.03, 0.5, 0.04));
+    leaf.position.set(xf + s * 0.05, 0, zc);
+    this.group.add(leaf);
+    const lampM = this.own(ownGlow(0x20ff60, 2.5));
+    addMesh(this.group, UNIT.sphere, lampM, x0 + s * 0.22, SIDE_H + 0.32, zc, NC).scale.set(0.06, 0.06, 0.06);
+    const col = this.bx(x0, x0 + s * 0.2, g0, g1, { door: true });
+    this.colliders.push(col);
+    // Entrance plate over the door (inside the room) and on the vestibule side.
+    const E = ENTRANCES[dock ? 'dock' : 'tunnel'];
+    const tex = textTexture([{ text: `المدخل ${toAr(E.n)} · ${E.name}`, size: 62, weight: 900, color: '#111' }], { w: 768, h: 128, border: '#111', bg: '#d9a514' });
+    const pm = this.own(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.15 })); pm.userData.ownTexture = tex;
+    for (const side of [1, -1]) {
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.3), pm);
+      pl.position.set(x0 + (side > 0 ? s * 0.215 : -s * (WALL + 0.012)), SIDE_H + 0.55, zc);
+      pl.rotation.y = (side > 0 ? 1 : -1) * (s > 0 ? Math.PI / 2 : -Math.PI / 2);
+      this.group.add(pl);
+    }
+    if (dock) {
+      // Jammed roll-up shutter on the outer wall: slats down to 1.1 m, the night below it (cannot be passed).
+      const sx = x1 - s * 0.05;
+      addMesh(a, boxG(0.06, h - 1.1 - 0.2, 3.6, 1), M.shutter(), sx, (1.1 + h - 0.2) / 2, Z(dm), NC);
+      addMesh(a, boxG(0.02, 1.1, 3.6, 1), M.basicGlow(0x0b1424), sx + s * 0.03, 0.55, Z(dm), NC);
+      addMesh(a, boxG(0.3, 0.012, 3.8, 1), M.stripes(), sx - s * 0.6, 0.006, Z(dm), NC);
+      for (const e of [-1, 1]) addMesh(a, boxG(0.25, h, 0.25, 1), steelM, sx - s * 0.12, h / 2, Z(dm) + e * 1.95, NC);
+      // Pallets with crates (colliders), bollards, dock lamps (emissive), a hand truck.
+      const pine = M.paint(0x6b5536, 0.9, 0);
+      for (const [px, pd, hh] of [[0.35, 1.2, 1.2], [0.45, 5.4, 0.8], [0.7, 5.3, 1.6]]) {
+        const X = x0 + s * L * px;
+        addMesh(a, boxG(1.2, 0.14, 1.0, 1), pine, X, 0.07, Z(pd));
+        addMesh(a, boxG(1.1, hh, 0.9, 1), pine, X, 0.14 + hh / 2, Z(pd));
+        this.colliders.push(this.bx(X - 0.6, X + 0.6, pd - 0.5, pd + 0.5, { top: 0.14 + hh }));
+      }
+      for (const pd of [2.2, 4.2]) { addMesh(a, UNIT.cyl, M.paint(0xd9a514, 0.6, 0.2), x1 - s * 1.1, 0.5, Z(pd)).scale.set(0.12, 1.0, 0.12); this.colliders.push(this.bx(x1 - s * 1.25, x1 - s * 0.95, pd - 0.15, pd + 0.15)); }
+      for (const pd of [1.2, 5.4]) addMesh(a, boxG(0.12, 0.18, 0.5, 1), M.amberLamp(), x0 + s * 0.12, h - 0.5, Z(pd), NC);
+      this.sideSpawn = this.sideSpawn || {};
+      this.sideSpawn[s] = { x: x1 - s * 1.7, z: Z(3.2), yaw: s < 0 ? -Math.PI / 2 : Math.PI / 2 };
+    } else {
+      // Pipe runs along both long walls, emergency lamps, grating stripes, the ladder and the manhole above.
+      for (const [dd, yy, r] of [[d0 + 0.25, 2.5, 0.09], [d0 + 0.22, 2.15, 0.06], [d1 - 0.25, 2.45, 0.11], [d1 - 0.22, 1.9, 0.05]]) {
+        const pm2 = addMesh(a, UNIT.cyl, M.metal(0x4b4a45, 0.55), xm, yy, Z(dd)); pm2.scale.set(r, L, r); pm2.rotation.z = Math.PI / 2;
+      }
+      for (let k = 0; k < 9; k++) addMesh(a, boxG(0.06, 0.012, d1 - d0 - 0.2, 1), M.paint(0x0c0d0f, 0.6, 0.6), x0 + s * (0.5 + k * 0.72), 0.006, Z(dm), NC);
+      for (const xx of [0.25, 0.75]) addMesh(a, boxG(0.3, 0.1, 0.12, 1), M.basicGlow(0x2aff7a), x0 + s * L * xx, h - 0.15, Z(d1 - 0.1), NC);
+      const lx = x1 - s * 0.45;
+      for (const e of [-0.25, 0.25]) addMesh(a, boxG(0.05, h, 0.05, 1), steelM, lx, h / 2, Z(dm) + e, NC);
+      for (let k = 0; k < 8; k++) addMesh(a, boxG(0.04, 0.04, 0.5, 1), steelM, lx, 0.35 + k * 0.33, Z(dm), NC);
+      addMesh(a, UNIT.cyl, M.basicGlow(0x1a2a44), lx, h + 0.04, Z(dm), NC).scale.set(0.45, 0.02, 0.45);
+      this.colliders.push(this.bx(lx - 0.1, lx + 0.1, dm - 0.3, dm + 0.3));
+      const puddle = addMesh(a, UNIT.cyl, M.paint(0x050607, 0.04, 0.2), xm + s * 0.8, 0.004, Z(dm + 0.4), NC); puddle.scale.set(0.9, 0.004, 0.6);
+      this.sideSpawn = this.sideSpawn || {};
+      this.sideSpawn[s] = { x: lx - s * 0.9, z: Z(dm), yaw: s < 0 ? -Math.PI / 2 : Math.PI / 2 };
+    }
+    this.sideDoors = this.sideDoors || [];
+    this.sideDoors.push({ s, leaf, col, lamp: lampM, zc, xd: x0, w, t: 0, want: 0, dock });
+  }
+  // Motion-sensor doors: open while the player is within 2.6 m of the doorway, close when away.
+  updateSideDoors(dt, px, pz, audio) {
+    for (const sd of this.sideDoors || []) {
+      const near = Math.abs(px - sd.xd) < 2.6 && Math.abs(pz - sd.zc) < 2.2;
+      const want = near ? 1 : 0;
+      if (want !== sd.want) { sd.want = want; audio?.pneumatic?.(want); }
+      const sp = dt / 0.9;
+      sd.t = sd.want ? Math.min(1, sd.t + sp) : Math.max(0, sd.t - sp);
+      const k = sd.t * sd.t * (3 - 2 * sd.t);
+      sd.leaf.position.z = sd.zc + (sd.dock ? 1 : -1) * k * (sd.w + 0.1);   // slides along the room wall
+      const i = this.colliders.indexOf(sd.col);
+      if (k > 0.6 && i >= 0) this.colliders.splice(i, 1);
+      else if (k < 0.4 && i < 0) this.colliders.push(sd.col);
+    }
+  }
+  sideInside(px) { return Math.abs(px) > GX + WALL * 0.5; }
+
   // Story document: a clipboard on the wall of a free socket (one not used by this corridor's locks).
   _buildNote(a) {
     const note = STORY.notes?.[this.index];

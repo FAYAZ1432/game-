@@ -124,7 +124,7 @@
   <!-- Title screen -->
   <section id="screen-title" class="screen">
     <div class="title-wrap">
-      <div class="title-kicker">أحياء ١ · فصل المفصليات</div>
+      <div class="title-kicker">أحياء ١ · منشأة المعرض الحيوي</div>
       <h1>معرض المفصليات<span>الهروب الأخير</span></h1>
       <p class="title-lead">مفصليٌّ عملاق يطاردك إلى بوابة المعرض. في الداخل ينتظرك أستاذ عجوز بسكين تشريح وخطاف تسلّق، وعشرة ممرات لا تُفتح أبوابها إلا بالفهم… ثم القاعة الكبرى.</p>
       <div class="controls-grid">
@@ -141,12 +141,38 @@
         <div><kbd>M</kbd><span>كتم الصوت</span></div>
       </div>
       <div class="title-actions">
-        <button id="btn-start" class="btn primary">ابدأ الاستكشاف</button>
+        <button id="btn-continue" class="btn primary hidden">متابعة</button>
+        <button id="btn-start" class="btn primary">لعبة جديدة</button>
+        <button id="btn-zones" class="btn ghost">المناطق والفصول</button>
         <button id="btn-title-settings" class="btn ghost">الإعدادات</button>
+      </div>
+      <div id="entrance-pick" class="entrance-pick hidden">
+        <h3>اختر مدخلك إلى المنشأة</h3>
+        <div class="ent-cards">
+          <button class="ent-card" data-ent="front"><b>المدخل ١ · البوابة الرئيسية</b><span>شارع المتحف ليلاً، ومطاردة حتى البوابة.</span></button>
+          <button class="ent-card" data-ent="dock"><b>المدخل ٢ · رصيف الشحن</b><span>الجهة الغربية: مستودع تحميل بباب معطّل.</span></button>
+          <button class="ent-card" data-ent="tunnel"><b>المدخل ٣ · نفق الصيانة</b><span>الجهة الشرقية: نفق تحت الأرض وسلّم من فتحة التفتيش.</span></button>
+        </div>
+        <small class="muted">المداخل الثلاثة تقود إلى القاعة المركزية نفسها.</small>
       </div>
       <div id="loading-note" class="muted">جارٍ تحميل المعرض…</div>
     </div>
   </section>
+
+  <!-- Zones & chapters: start any corridor, see progress and the curriculum map -->
+  <section id="screen-zones" class="screen hidden">
+    <div class="panel zones">
+      <h2>المناطق والفصول</h2>
+      <p class="muted">ابدأ من أي منطقة. يُحفظ تقدّم كل منطقة تلقائياً.</p>
+      <div id="zones-list" class="zones-list"></div>
+      <h3>خريطة كتاب الأحياء ١</h3>
+      <div id="chapters-list" class="chapters-list"></div>
+      <div class="quiz-actions"><button id="btn-zones-close" class="btn ghost">رجوع</button></div>
+    </div>
+  </section>
+
+  <!-- Area complete card -->
+  <div id="area-done" class="area-done hidden"><small>اكتملت المنطقة</small><b id="area-done-title"></b><span id="area-done-sub"></span></div>
 
   <!-- Pause -->
   <section id="screen-pause" class="screen hidden">
@@ -184,10 +210,9 @@
         <input type="range" id="vol" min="0" max="1" step="0.05" value="0.8">
       </div>
       <div class="setting">
-        <label>صوت الأستاذ يوسف</label>
-        <div id="voice-status" class="muted">جارٍ البحث عن صوت عربي…</div>
-        <button id="btn-voice-test" class="btn">اختبار النطق العربي</button>
-        <small id="voice-help" class="muted hidden">لا يوجد صوت عربي في هذا الجهاز، لذا تظهر كلمات الأستاذ ترجمةً فقط. للتثبيت: في Windows افتح الإعدادات ← الوقت واللغة ← الكلام ← إضافة أصوات ← العربية (السعودية). في Android افتح الإعدادات ← تحويل النص إلى كلام ← محرك Google ← تثبيت بيانات الصوت العربية. أو استخدم متصفح Edge لأصواته العربية الطبيعية. ثم أعد تحميل الصفحة. صفحة الفحص الكاملة: <a href="./voicetest.html" target="_blank">voicetest.html</a></small>
+        <label for="bright">السطوع <span id="bright-val"></span></label>
+        <input type="range" id="bright" min="0.7" max="1.7" step="0.05" value="1.15">
+        <small class="muted">الظلام يصنع الرعب، لكن يجب أن ترى الممرات والأبواب. ارفعه إن كانت الصورة معتمة على شاشتك.</small>
       </div>
       <div class="setting row">
         <label for="chk-fps">إظهار عدّاد الفريمات</label>
@@ -211,7 +236,6 @@
       <ol id="info-steps"></ol>
       <div id="info-body"></div>
       <div class="info-actions">
-        <button id="btn-info-voice" class="btn ghost">🔊 اشرح لي يا أستاذ</button>
         <button id="btn-info-next" class="btn primary">🔪 التالي</button>
         <button id="btn-info-close" class="btn primary hidden">فهمت ✓</button>
       </div>

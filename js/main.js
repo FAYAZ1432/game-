@@ -9,7 +9,9 @@
 // voice (Web Speech), the search for the key by hints, and the columns it smashes in the final hall.
 import * as THREE from 'three';
 import { Engine } from './engine.js';
-import { Gallery, LAYOUT } from './gallery.js';
+import { Gallery, LAYOUT, setRunPlan } from './gallery.js';
+import { loadRun, freshRun } from './runplan.js';
+import { Puzzles } from './puzzles.js';
 import { Atmos } from './atmos.js';
 import { Monster } from './monster.js';
 import { Player } from './player.js';
@@ -46,7 +48,12 @@ const audio = new Audio();
 const voice = new Voice();                        // Professor Youssef's Arabic voice (text-to-speech)
 const input = new Input($('scene'));
 const ui = new UI(audio);
+const puzzles = new Puzzles(ui);
 const fx = new FX(engine.scene);
+// The run plan (seeded doors, locks, puzzles, clues) must exist before any section is built.
+const RUN = loadRun();
+setRunPlan(RUN.plan);
+if (DEBUG) console.info('[run] seed', RUN.seed, RUN.plan.fallback ? '(fallback plan)' : `(tries ${RUN.plan.tries})`);
 const gallery = new Gallery(engine);
 const monster = new Monster(engine.scene);
 const player = new Player(engine.camera, input, audio);
@@ -176,7 +183,8 @@ function objectives() {
     { text: `شرّح العينات واقرأ شروحاتها (${toAr(v)}/${toAr(n)})`, state: v === n ? 'done' : 'active' },
     { text: r.keyState === 'hidden' ? 'اقرأ كل الشروح ليتحرر قفل المفتاح' : 'ابحث بنفسك عن الدرج المفتوح في خزائن الغرف وخذ المفتاح', state: keyTaken ? 'done' : v === n ? 'active' : '' },
     { text: 'أطلق يدك اليمنى نحو الحلقة المعلقة (الزر الأيمن)', state: S.upper ? 'done' : keyTaken ? 'active' : '' },
-    { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : S.upper ? 'active' : '' },
+    ...lockObjectives(r),
+    { text: 'أجب عن أسئلة لوحة الباب', state: solved ? 'done' : S.upper && r.locksDone ? 'active' : '' },
     { text: r.last ? 'اعبر الباب إلى القاعة الكبرى' : 'اعبر الباب إلى الممر التالي', state: solved ? 'active' : '' },
   ]);
 }
@@ -802,7 +810,7 @@ function useLeftHand() {
 function pullLever(obj) {
   const L = obj.userData.lever;
   if (L.done) return;
-  grapple.tug(L, engine.camera, () => leverPulled(L));
+  grapple.tug(L, engine.camera, () => (L.winch ? winchPulled(L) : leverPulled(L)));
 }
 function leverPulled(L) {
   const r = L.room;
@@ -812,6 +820,87 @@ function leverPulled(L) {
   fx.puff(0, 0.4, r.Z(LAYOUT.ST) + 0.2, 26, 1.4);
   if (!S.msg.gate) { S.msg.gate = true; say([STORY.gateOpen]); }
   objectives();
+}
+// ---------- Run-plan locks (runplan.js / puzzles.js) ----------
+function lockObjectives(r) {
+  if (!r.locks?.length) return [];
+  const G = STORY.locks.goal;
+  return r.locks.map((L, i) => {
+    const done = r.lockDone[i], prev = i === 0 || r.lockDone[i - 1];
+    let text;
+    if (L.type === 'code') text = G.code(toAr(r.cluesOf(L).length), toAr(L.clues.length));
+    else if (L.type === 'levers') text = G.levers(toAr(r.cluesOf(L).length));
+    else if (L.type === 'symbols') text = G.symbols(r.cluesOf(L).length > 0);
+    else text = G[L.type](r.items.has(L.items[0]?.kind));
+    if (i > 0 && !prev) text += ` (${STORY.locks.chained})`;
+    return { text, state: done ? 'done' : prev ? 'active' : '' };
+  });
+}
+// Door clicked with a pending lock: open its puzzle (the winch is pulled in the world instead).
+function openLock(r) {
+  const n = r.nextLock; if (!n) return;
+  const L = n.lock;
+  if (L.type === 'winch') { audio.locked(); ui.toast(STORY.locks.goal.winch(r.items.has('crank')), 3000); return; }
+  if (!S.upper) { audio.locked(); ui.toast(STORY.locks.locked, 2600); return; }
+  audio.click();
+  input.unlock();
+  puzzles.open(L, {
+    title: r.first ? 'القاعة المركزية' : r.def.title,
+    clues: r.cluesOf(L),
+    hasItem: (k) => r.items.has(k),
+    audio,
+    onSolved: () => { lockPointer(); lockSolved(r, n.i); },
+    onClose: () => lockPointer(),
+  });
+  setTimeout(warmNext, 60);
+}
+function lockSolved(r, i) {
+  r.lockDone[i] = true;
+  r.lockHintT = 0; r.lockHintLvl = 0;
+  audio.metalHit?.(0, 0.3);
+  player.addTrauma(0.05);
+  if (r.locksDone) { say([STORY.locks.solved]); ui.message(STORY.locks.solved, true); }
+  objectives();
+}
+function readClue(r, c) {
+  const first = !r.foundClues.has(c);
+  r.foundClues.add(c);
+  audio.message();
+  ui.toast(STORY.locks.clue[c.kind](c), 3200);
+  if (first) objectives();
+}
+function pickUp(r, it) {
+  if (r.items.has(it.item.kind)) return;
+  r.items.add(it.item.kind);
+  it.mesh.visible = false;
+  const i = r.hits.indexOf(hover); if (i >= 0) r.hits.splice(i, 1);
+  audio.keyClick(); audio.message();
+  ui.toast(STORY.locks.picked[it.item.kind], 3200);
+  objectives();
+}
+// Right hand on the winch lever: with the crank it drives the shutter (the lock is solved); without it the
+// lever spins free and springs back.
+function winchPulled(L) {
+  const r = L.room, n = r.nextLock;
+  if (!n || n.lock.type !== 'winch' || !r.items.has('crank')) {
+    audio.locked();
+    ui.toast(n && n.lock.type === 'winch' ? STORY.locks.winchNoCrank : STORY.locks.needFirst, 2800);
+    L.done = false; L.set(0);
+    return;
+  }
+  L.done = true;
+  lockSolved(r, n.i);
+}
+// Gradual hints while a lock is pending on the upper floor (never during a chase or a prowl; never the answer).
+const HINT_AT = [60, 120, 200];
+function updateLockHints(dt, r) {
+  if (!r || !r.locks?.length || r.locksDone || !S.upper || S.chase || S.prowl || S.talk || ui.modal) return;
+  r.lockHintT += dt;
+  if (r.lockHintLvl >= HINT_AT.length || r.lockHintT < HINT_AT[r.lockHintLvl]) return;
+  const L = r.nextLock.lock, room = r.missingRoomOf(L);
+  let lvl = r.lockHintLvl++;
+  if (lvl === 1 && !room) lvl = 2;                 // nothing left to find: skip to the method hint
+  say([STORY.locks.hints[L.type][lvl].replace('{room}', room ? room.name : 'إحدى الغرف')]);
 }
 function openQuiz(r) {
   if (r.quizState === 'solved') { ui.toast('تم حل أسئلة هذا الباب. اعبر الباب!'); return; }
@@ -860,8 +949,10 @@ function interact() {
       audio.locked();
       ui.toast(r.keyState === 'hidden' ? STORY.cabinetLocked : STORY.cabinetEmpty, 2600);
       break;
-    case 'terminal': openQuiz(r); break;
-    case 'door': if (!r.arena && r.doorState === 'locked') openQuiz(r); break;
+    case 'terminal': if (!r.locksDone) { audio.locked(); ui.toast(STORY.locks.quizFirst, 2600); } else openQuiz(r); break;
+    case 'door': if (!r.arena && r.doorState === 'locked') { if (r.locksDone) openQuiz(r); else openLock(r); } break;
+    case 'clue': readClue(r, it.clue); break;
+    case 'pickup': pickUp(r, it); break;
     case 'pc': openPC(); break;
     case 'secret': openSecret(r, it.secret); break;
     default: break;
@@ -1646,6 +1737,7 @@ function retry() {
 }
 function win() {
   S.phase = 'win';
+  freshRun(RUN); setRunPlan(RUN.plan);       // the next playthrough gets a new layout
   player.enabled = false;
   input.unlock();
   ui.letterbox(false);
@@ -1674,8 +1766,10 @@ function hintFor(it) {
     case 'key': return it.room.keyState === 'shown' ? '🖐️ مدّ يدك اليسرى وخذ المفتاح' : it.room.keyState === 'taken' ? null : '🗄️ خزانة عينات · أدراجها مقفلة';
     case 'cabinet': return '🗄️ خزانة عينات · أدراجها مقفلة';
     case 'terminal': return it.room.quizState === 'solved' ? '✔ تم الحل' : '🖐️ لوحة أسئلة الباب';
-    case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : '🖐️ أجب عن أسئلة اللوحة لفتح الباب';
+    case 'door': return it.room.arena || it.room.doorState !== 'locked' ? null : it.room.locksDone ? '🖐️ أجب عن أسئلة اللوحة لفتح الباب' : it.room.nextLock.lock.type === 'winch' ? '🪝 الباب يُفتح برافعة الونش (الزر الأيمن)' : '🖐️ افحص آلية الباب';
     case 'pc': return '🖥️ قاعدة بيانات المفصليات';
+    case 'clue': return it.room.foundClues.has(it.clue) ? '📝 مدوَّنة في دفتر الأدلة' : '🖐️ اقرأ اللوحة ودوّنها';
+    case 'pickup': return it.item.kind === 'fuse' ? '🖐️ خذ المصهر' : '🖐️ خذ مقبض الونش';
     case 'secret': return {
       curtain: '🔦 الستارة تتحرك… خلفها فراغ. أزِحها بيدك اليسرى',
       painting: '🔦 اللوحة ليست مثبتة بالجدار… ادفعها بيدك اليسرى',
@@ -1696,7 +1790,7 @@ function updateHover() {
     raycaster.far = HOOK.RANGE;
     // Right hand: a lever out of reach (the atrium gate).
     const lh = raycaster.intersectObjects(gallery.levers(), false)[0];
-    if (lh && !lh.object.userData.lever.done) { aimLever = lh.object; ui.hint('🖐️ الزر الأيمن: اسحب الرافعة باليد اليمنى'); return; }
+    if (lh && !lh.object.userData.lever.done) { aimLever = lh.object; ui.hint(lh.object.userData.lever.winch ? '🪝 الزر الأيمن: اسحب رافعة الونش' : '🖐️ الزر الأيمن: اسحب الرافعة باليد اليمنى'); return; }
     const ah = raycaster.intersectObjects(gallery.anchors(), false)[0];
     if (ah) {
       const A = ah.object.userData.anchor;
@@ -1886,6 +1980,7 @@ function updatePlay(dt, t) {
     else {
       if (!S.chase && !S.prowl) updateDread(dt);
       updateHunt(dt);
+      updateLockHints(dt, r);
       maybeProwl();
     }
   } else if (S.room === COUNT && S.arena === 'escape') {
@@ -2066,6 +2161,9 @@ function showVoiceStatus() {
   const b = $('btn-voice-test'); if (b) b.disabled = st !== 'ok';
 }
 voice.ready.then(showVoiceStatus);
+$('btn-title-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
+$('btn-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
+$('btn-pause-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
 showVoiceStatus();
 $('btn-voice-test')?.addEventListener('click', () => { showVoiceStatus(); voice.speak(VOICE_TEST_LINE, { onEnd: showVoiceStatus }); });
 $('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); voice.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
@@ -2085,7 +2183,8 @@ $('btn-mute').onclick = toggleMute;
 $('btn-pause-mute').onclick = toggleMute;
 $('btn-pause-settings').onclick = () => openSettings('screen-pause');
 $('btn-resume').onclick = () => { ui.hide('screen-pause'); ui.modal = null; input.lock(); };
-$('btn-restart').onclick = () => startGame();
+// A restart from the pause menu is a new playthrough: a new seeded layout (a death retry keeps the layout).
+$('btn-restart').onclick = () => { freshRun(RUN); setRunPlan(RUN.plan); startGame(); };
 $('btn-retry').onclick = retry;
 $('btn-again').onclick = startGame;
 
@@ -2096,7 +2195,7 @@ if (DEBUG) {
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
-      voice, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
+      voice, RUN, puzzles, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
       reach, pullLever, leverPulled, useLeftHand, setHover: (o, pt) => { hover = o; if (pt) hoverPoint.copy(pt); },
     },
   });

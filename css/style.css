@@ -478,3 +478,44 @@ body.crouched #hud::after {
 #abilities.compact #ability-list .ai { font-size: 17px; }
 #ability-list li:nth-child(7) { animation-delay: 0.72s; } #ability-list li:nth-child(8) { animation-delay: 0.84s; }
 #ability-list li:nth-child(9) { animation-delay: 0.96s; } #ability-list li:nth-child(10) { animation-delay: 1.08s; } #ability-list li:nth-child(11) { animation-delay: 1.2s; }
+
+/* ---- Door puzzles ---- */
+#screen-puzzle { background: rgba(0,0,0,0.5); }
+.panel.puzzle { max-width: 860px; width: calc(100% - 32px); }
+.pz-wrap { display: grid; grid-template-columns: 1fr 240px; gap: 18px; margin: 14px 0; align-items: start; }
+@media (max-width: 720px) { .pz-wrap { grid-template-columns: 1fr; } }
+#puzzle-clues { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+#puzzle-clues h3 { margin: 0 0 8px; font-size: 15px; color: var(--accent-2); }
+#puzzle-clues .clue { padding: 5px 0; border-bottom: 1px dashed rgba(255,255,255,0.08); }
+#puzzle-clues .clue.missing { opacity: 0.45; font-style: italic; }
+#puzzle-clues .dig { color: #ffcf5a; font-weight: 900; font-size: 18px; }
+#puzzle-clues .sw, .lv-lamps i { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-inline-end: 4px; vertical-align: middle; }
+#puzzle-feedback.good { color: var(--ok); } #puzzle-feedback.bad { color: var(--danger); }
+.pz-empty { padding: 30px; text-align: center; opacity: 0.8; }
+.kp-order { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; margin-bottom: 10px; font-weight: 900; }
+.kp-order span { background: rgba(159,245,200,0.1); border: 1px solid rgba(159,245,200,0.35); color: #9ff5c8; padding: 4px 10px; border-radius: 8px; }
+.kp-order i { opacity: 0.4; font-style: normal; }
+.kp-screen { font: 900 34px/1.4 monospace; letter-spacing: 6px; text-align: center; background: #06140e; color: #7dffb6; border-radius: 10px; padding: 8px; margin: 0 auto 12px; max-width: 240px; direction: ltr; }
+.kp-grid { display: grid; grid-template-columns: repeat(3, 68px); gap: 8px; justify-content: center; direction: ltr; }
+.kp-grid button { height: 54px; font-size: 22px; font-weight: 900; border-radius: 10px; border: 1px solid #3a4048; background: linear-gradient(#2c3138, #1c2026); color: #e8e8e8; cursor: pointer; }
+.kp-grid button:active { transform: translateY(1px); }
+.cb { display: grid; gap: 4px; justify-content: center; align-items: center; direction: ltr; color: #59606a; }
+.cb.on { color: #ffcf5a; }
+.cb-t { width: 64px; height: 64px; padding: 6px; background: #14171b; border: 1px solid #2c3138; border-radius: 8px; color: inherit; cursor: pointer; transition: transform .12s; }
+.cb-t:hover { border-color: var(--accent-2); }
+.cb-t svg { width: 100%; height: 100%; }
+.cb-pin { width: 18px; height: 18px; border-radius: 50%; background: #2a2f37; justify-self: center; }
+.cb-pin.src { background: #ffcf5a; box-shadow: 0 0 12px #ffcf5a; } .cb-pin.dst { background: #c0392b; box-shadow: 0 0 10px #c0392b; }
+.cb.on .cb-pin.dst { background: #4dff9a; box-shadow: 0 0 14px #4dff9a; }
+.sy-slots, .sy-cards { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 8px 0; }
+.sy-slot { min-width: 110px; padding: 10px; border: 2px dashed rgba(255,255,255,0.2); border-radius: 10px; text-align: center; font-weight: 800; }
+.sy-cards button { padding: 12px 16px; border-radius: 10px; border: 1px solid rgba(255,181,71,0.4); background: rgba(255,181,71,0.08); color: inherit; font: inherit; font-weight: 800; cursor: pointer; }
+.sy-cards button:disabled { opacity: 0.3; }
+.lv-row { display: flex; gap: 18px; justify-content: center; margin: 10px 0 16px; }
+.lv { width: 72px; height: 150px; border-radius: 12px; border: 1px solid #333; background: #15181c; color: inherit; cursor: pointer; position: relative; font: inherit; }
+.lv-arm { position: absolute; left: 50%; top: 18px; width: 14px; height: 70px; margin-left: -7px; border-radius: 7px; background: var(--c); transform-origin: 50% 100%; transform: translateY(0) rotate(-25deg); transition: transform .2s; box-shadow: 0 0 10px var(--c); }
+.lv.down .lv-arm { transform: translateY(38px) rotate(25deg); }
+.lv b { position: absolute; bottom: 10px; left: 0; right: 0; font-size: 13px; }
+.lv-lamps { display: flex; gap: 10px; justify-content: center; }
+.lv-lamps i { width: 16px; height: 16px; background: #2a2f37; }
+.lv-lamps i.on { background: #4dff9a; box-shadow: 0 0 10px #4dff9a; }

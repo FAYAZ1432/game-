@@ -26,6 +26,7 @@ import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
 import { industrialDoor, DOOR_KINDS } from './doors.js';
+import { clueLines } from './puzzles.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
@@ -69,8 +70,13 @@ const PLAN_SEQ = [0, 2, 1, 3, 2, 0, 3, 1, 2, 3];
 // Every candidate spot gets the same dressing; exactly one per room is the real entrance:
 // 'g' = the aisle wall (curtain / painting), 'bF' / 'bB' = a transept bay wall, 'aF' = the alcove wall
 // (bookcase / folding screen).
+// The run plan (runplan.js, seeded per playthrough) chooses each corridor's floor plan, key room, door
+// mechanism and locks. Without one (tests / preview) the fixed sequence below is used.
+let RUN_PLAN = null;
+export function setRunPlan(plan) { RUN_PLAN = plan; }
+const secPlan = (index) => RUN_PLAN?.sections?.[index] || null;
 function planLayout(index) {
-  const P = PLANS[PLAN_SEQ[index % PLAN_SEQ.length]], TR = P.TR, AL = P.AL;
+  const P = PLANS[secPlan(index)?.plan ?? PLAN_SEQ[index % PLAN_SEQ.length]], TR = P.TR, AL = P.AL;
   const FRONT = [ST + WALL, TR[0] - HALF], BACK = [TR[1] + HALF, AL - HALF];
   // Aisle-wall spots in a span: three in a long room, two in a medium one, one in a short one.
   const gSpots = ([a, b]) => { const L = b - a; return L >= 10.4 ? [a + L / 6, a + L / 2, a + (5 * L) / 6] : L >= 6.8 ? [a + 1.75, b - 1.75] : [(a + b) / 2]; };
@@ -934,8 +940,16 @@ class Room {
     this.keyT = 0;
     this.keyGlint = 0;                   // 0..1: the torch on the open drawer (set by main every frame)
     this.cabinets = [];                  // specimen cabinets (the real one + identical locked decoys)
-    this.rng = mulberry(index * 7919 + 31);
+    const sp = secPlan(index);
+    this.rng = mulberry(sp?.roomSeed ?? index * 7919 + 31);
     this.L = planLayout(index);          // this corridor's floor plan
+    // Door + locks of this run: puzzles (in order), clues and items found here, the winch lever.
+    this.doorKind = sp?.doorKind || null;
+    this.locks = sp?.locks || [];
+    this.lockDone = this.locks.map(() => false);
+    this.foundClues = new Set();
+    this.items = new Set();
+    this.lockHintT = 0; this.lockHintLvl = 0;
     this._build();
   }
 
@@ -1000,6 +1014,7 @@ class Room {
     buildPC(this, -4.6, UP, z1 + 0.62, 0, 'up');
     this._buildKey();
     this.hidden.forEach((h) => this._dressRoom(a, h));
+    this._buildClues(a);
     this._buildEntrances(a);
     this._buildNave(a);
     this._buildStores(a);
@@ -1025,7 +1040,7 @@ class Room {
       return { k, s, row, cand: cands[ci], type };
     });
     this.roles = this.first ? [0, 1, 2, 3] : shuffleR([0, 1, 2, 3], R);
-    this.keyK = (this.index * 3 + 1) % 4;               // never the same room as in the corridor before
+    this.keyK = secPlan(this.index)?.keyK ?? (this.index * 3 + 1) % 4;   // seeded per run
     const base = (this.index * 4) % THEMES.length, order = shuffleR([0, 1, 2, 3], R);
     this.themes = order.map((o) => THEMES[(base + o) % THEMES.length]);
   }
@@ -1208,6 +1223,7 @@ class Room {
     this.doorKind = this.doorKind || DOOR_KINDS[(this.index * 3 + 1) % DOOR_KINDS.length];
     const d = industrialDoor(this, this.z1, UP, { kind: this.doorKind, hitMat, ownGlow });
     Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider, doorAnim: d.anim, doorLever: d.lever });
+    if (d.lever) this._buildWinch(d.lever);
     this.doorT = 0;
     this.doorState = 'locked'; // locked | opening | open | slam | sealed
     if (this.last) {
@@ -1281,6 +1297,85 @@ class Room {
     g.font = '400 24px Cairo, Tahoma, sans-serif'; g.fillStyle = '#8fa39a';
     g.fillText(this.def.title, w / 2, 240, w - 60);
     if (this.screenTex) this.screenTex.needsUpdate = true;
+  }
+
+  // ---- Run-plan locks: clue plates and items in the hidden rooms' sockets, the door winch ----
+  // Socket (k, w): hidden room k, near (w = 0, entrance side) or far (w = 1) cross wall, on the aisle half of
+  // the wall (the outer half has the cabinets, the PC desk and the themed furniture).
+  socketPos(sk) {
+    const h = this.hidden[sk.k], b = h.box, s = h.s;
+    const x = s * (RX0 + 1.05), z = sk.w === 0 ? b.z1 - 0.02 : b.z0 + 0.02;   // box = inner wall faces
+    return { x, z, face: sk.w === 0 ? -1 : 1, room: h };
+  }
+  _buildClues(a) {
+    if (!this.locks.length) return;
+    const grp = this.group, steelM = M.metal(0x2a2f34, 0.5), brass = M.brass();
+    for (const L of this.locks) {
+      for (const c of L.clues) {
+        const p = this.socketPos(c.socket), ry = p.face > 0 ? 0 : Math.PI;
+        // Enamel plate on a riveted steel backing, readable in the torch beam (faint self-light).
+        const tex = textTexture(clueLines(c), { w: 512, h: 320, bg: 'rgba(14,18,16,0.96)', border: c.kind === 'rule' ? '#9ff5c8' : '#ffcf5a' });
+        const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.1, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.16 }));
+        mat.userData.ownTexture = tex;
+        const back = addMesh(a, boxG(0.74, 0.5, 0.03, 1), steelM, p.x, 1.72, p.z + p.face * 0.015, NC);
+        back.rotation.y = ry;
+        const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.42), mat);
+        plate.position.set(p.x, 1.72, p.z + p.face * 0.034); plate.rotation.y = ry;
+        plate.userData.ownMaterial = true; plate.userData.ownTexture = true;
+        plate.userData.interact = { type: 'clue', room: this, clue: c, lock: L };
+        grp.add(plate); this.hits.push(plate);
+        for (const [dx, dy] of [[-0.33, 0.21], [0.33, 0.21], [-0.33, -0.21], [0.33, -0.21]]) addMesh(a, UNIT.sphere, brass, p.x + dx * (p.face > 0 ? 1 : -1), 1.72 + dy, p.z + p.face * 0.04, NC).scale.setScalar(0.012);
+      }
+      for (const it of L.items) {
+        const p = this.socketPos(it.socket), ry = p.face > 0 ? 0 : Math.PI;
+        // A small steel wall shelf with the item on it (fuse: glass cartridge with brass caps; crank: handle).
+        const shelf = addMesh(a, boxG(0.5, 0.04, 0.22, 1), steelM, p.x, 1.2, p.z + p.face * 0.11, NC);
+        shelf.rotation.y = ry;
+        const g = new THREE.Group();
+        if (it.kind === 'fuse') {
+          const gl = new THREE.Mesh(UNIT.cyl, M.glass(0xffe9a8, 0.5)); gl.scale.set(0.035, 0.16, 0.035); g.add(gl);
+          for (const y of [-0.09, 0.09]) { const c = new THREE.Mesh(UNIT.cyl, brass); c.scale.set(0.04, 0.035, 0.04); c.position.y = y; g.add(c); }
+          const glowM = M.basicGlow(0xffb000); const w = new THREE.Mesh(UNIT.cyl, glowM); w.scale.set(0.006, 0.15, 0.006); g.add(w);
+          g.rotation.z = Math.PI / 2;
+        } else {
+          const r = new THREE.Mesh(UNIT.box, M.metal(0x8a8f94, 0.35)); r.scale.set(0.3, 0.035, 0.035); g.add(r);
+          const k = new THREE.Mesh(UNIT.box, M.metal(0x8a8f94, 0.35)); k.scale.set(0.035, 0.18, 0.035); k.position.set(0.15, 0.07, 0); g.add(k);
+          const grip = new THREE.Mesh(UNIT.cyl, M.paint(0x9a1410, 0.5, 0.2)); grip.scale.set(0.03, 0.12, 0.03); grip.rotation.z = Math.PI / 2; grip.position.set(0.21, 0.16, 0); g.add(grip);
+        }
+        g.traverse((o) => { if (o.isMesh) { o.userData.sharedGeo = true; o.castShadow = true; } });
+        g.position.set(p.x, 1.3, p.z + p.face * 0.12);
+        g.rotation.y = ry;
+        grp.add(g);
+        const hit = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, 0.35), hitMat);
+        hit.position.copy(g.position);
+        hit.userData.interact = { type: 'pickup', room: this, item: it, mesh: g };
+        grp.add(hit); this.hits.push(hit);
+        it._hit = hit;
+      }
+    }
+  }
+  // The hook door's winch: a lever the right hand can tug (like the atrium gate lever).
+  _buildWinch(lv) {
+    const lever = {
+      room: this, k: 0, done: false, winch: true,
+      grip: (k, out) => out.set(lv.x, lv.y - k * 0.45, lv.z + 0.05),
+      set: (k) => { lever.k = k; lv.mesh.position.y = lv.y - k * 0.45; },
+    };
+    this.winch = lever;
+    const hit = new THREE.Mesh(new THREE.SphereGeometry(0.45, 8, 6), hitMat);
+    hit.position.set(lv.x, lv.y, lv.z + 0.2);
+    hit.userData.lever = lever;
+    this.group.add(hit);
+    this.levers.push(hit);
+  }
+  // Lock state helpers for main.js.
+  get nextLock() { const i = this.lockDone.indexOf(false); return i < 0 ? null : { i, lock: this.locks[i] }; }
+  get locksDone() { return this.lockDone.every(Boolean); }
+  cluesOf(L) { return L.clues.filter((c) => this.foundClues.has(c)); }
+  // Where the player still has to look for lock L (the hidden room of a missing clue / item), or null.
+  missingRoomOf(L) {
+    const miss = [...L.clues.filter((c) => !this.foundClues.has(c)), ...L.items.filter((it) => !this.items.has(it.kind))][0];
+    return miss ? this.hidden[miss.socket.k] : null;
   }
 
   // The four hidden rooms: interior boxes (to notice when you walk in) and the names he uses for them.

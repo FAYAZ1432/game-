@@ -197,6 +197,7 @@
         <label for="chk-shake">اهتزاز الكاميرا</label>
         <input type="checkbox" id="chk-shake" checked>
       </div>
+      <small class="muted">رقم توزيع الأبواب والألغاز: <span id="run-seed"></span> (يتغير مع كل لعبة جديدة)</small>
       <button id="btn-settings-close" class="btn primary">تم</button>
     </div>
   </section>
@@ -217,6 +218,19 @@
   </section>
 
   <!-- Quiz -->
+  <!-- Door puzzle (keypad / circuit / ordering / levers) -->
+  <section id="screen-puzzle" class="screen hidden">
+    <div class="panel puzzle">
+      <div class="quiz-head"><span id="puzzle-title"></span></div>
+      <div class="pz-wrap">
+        <div id="puzzle-body"></div>
+        <aside id="puzzle-clues"></aside>
+      </div>
+      <div id="puzzle-feedback" class="hidden"></div>
+      <div class="quiz-actions"><button id="btn-puzzle-close" class="btn ghost">لاحقاً</button></div>
+    </div>
+  </section>
+
   <section id="screen-quiz" class="screen hidden">
     <div class="panel quiz">
       <div class="quiz-head">

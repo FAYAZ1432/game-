@@ -34,6 +34,8 @@ import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY,
 import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK, KNIFE, FIGHT, STEALTH } from './config.js';
 import { shuffle, toAr, clamp } from './util.js';
 import { BRAND, applyBrand } from './brand.js';
+import { Voice, VOICE_TEST_LINE } from './voice.js';
+import { TouchControls, isTouchDevice } from './touch.js';
 
 const $ = (id) => document.getElementById(id);
 if (/[?&]voicetest\b/.test(location.search)) location.replace('./voicetest.html');
@@ -45,17 +47,21 @@ const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 applyBrand();
 
 // ---------- Settings ----------
-const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15 }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15, voiceOn: true, vvol: 0.9, subs: true }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
 const saveSettings = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+// Phones start on the light preset (changeable in the settings); computers keep high.
+if (isTouchDevice() && !JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}').quality) settings.quality = 'low';
 
 // ---------- Core systems ----------
 const engine = new Engine($('scene'));
 const audio = new Audio();
-// Professor Youssef communicates by text only (subtitles over the CCTV feed / in person, phone messages):
-// no Web Speech API, no TTS. This stub keeps the dialogue code paths unchanged (speak() returns false, so
-// every line is shown for its reading time). voice.js stays in the repository as an optional engine layer.
-const voice = { speak: () => false, stop() {}, pause() {}, setMuted() {}, setVolume() {}, ready: Promise.resolve(false) };
+// Professor Youssef speaks Arabic (فصحى): pre-recorded natural clips (audio/voice, rendered offline with an
+// open Piper voice), the browser's Arabic system voice for any sentence not recorded, else subtitles only.
+// Never an English voice reading Arabic. Own volume, own mute, optional subtitles, lip sync (Teacher.levelFn).
+const voice = new Voice();
+Teacher.levelFn = () => voice.level();
 const input = new Input($('scene'));
+const touch = isTouchDevice() ? new TouchControls(input) : null;   // phones / tablets
 const ui = new UI(audio);
 const puzzles = new Puzzles(ui);
 const fx = new FX(engine.scene);
@@ -105,8 +111,8 @@ engine.brightness = settings.bright;
 input.sensitivity = settings.sens;
 audio.volume = settings.vol;
 audio.muted = settings.muted;
-voice.setVolume(settings.vol);
-voice.setMuted(settings.muted);
+voice.setVolume(settings.vvol);
+voice.setMuted(settings.muted || !settings.voiceOn);
 player.shakeScale = settings.shake ? 1 : 0;
 ui.setMuteIcon(settings.muted);
 $('fps').classList.toggle('hidden', !settings.fps);
@@ -230,17 +236,18 @@ function nextLine() {
   T.dur = line.dur ?? clamp(1.6 + line.text.length * 0.065, 2.6, 8.5);   // reading time (text only)
   T.t = 0; T.ended = false; T.endT = 0;
   const urgent = line.urgent ?? T.urgent;
-  // Text only: the line is shown (CCTV subtitle / in person) for its reading time, with a short radio
-  // crackle as the cue over the CCTV. No synthesized speech.
+  // Spoken in his Arabic voice when possible (the line then moves on when the voice ends); otherwise the
+  // subtitle stays for its reading time with a short radio crackle over the CCTV.
   const idx = T.i;
   T.spoken = voice.speak(line.text, { urgent, onEnd: () => { if (S.talk === T && T.i === idx) { T.ended = true; T.endT = T.t; } } });
+  const shown = T.spoken && !settings.subs ? '' : line.text;   // subtitles can be turned off while he speaks
   if (T.via === 'cctv') {
-    ui.subtitle(`📹 ${TEACHER} · عبر كاميرات المراقبة`, line.text, { skip: T.skip, urgent });
+    ui.subtitle(`📹 ${TEACHER} · عبر كاميرات المراقبة`, shown, { skip: T.skip, urgent });
     ui.cctvTalk(true);
     feed.say(T.dur, urgent);
     if (!T.spoken) audio.radioTick(camPan());
   } else {
-    ui.subtitle(TEACHER, line.text, { skip: T.skip, urgent });
+    ui.subtitle(TEACHER, shown, { skip: T.skip, urgent });
     if (teacher.visible && !teacher.dead) teacher.say(T.dur * 0.85);
   }
   T.onLine?.(T.i, line);
@@ -2392,7 +2399,7 @@ window.addEventListener('beforeunload', (e) => {
 function toggleMute() {
   settings.muted = !settings.muted;
   audio.setMuted(settings.muted);
-  voice.setMuted(settings.muted);
+  voice.setMuted(settings.muted || !settings.voiceOn);
   if (S.talk) S.talk.spoken = false;     // the line goes on at reading pace
   ui.setMuteIcon(settings.muted);
   saveSettings();
@@ -2407,6 +2414,7 @@ function openSettings(from) {
   ui.modal = 'settings';
   [...$('quality-seg').children].forEach((b) => b.classList.toggle('on', b.dataset.q === settings.quality));
   $('sens').value = settings.sens; $('sens-val').textContent = settings.sens.toFixed(1);
+  $('chk-voice').checked = settings.voiceOn; $('chk-subs').checked = settings.subs; $('vvol').value = settings.vvol; $('vvol-val').textContent = Math.round(settings.vvol * 100) + '٪'; showVoiceStatus();
   $('vol').value = settings.vol; $('vol-val').textContent = Math.round(settings.vol * 100) + '٪';
   $('chk-fps').checked = settings.fps; $('chk-shake').checked = settings.shake;
   ui.show('screen-settings');
@@ -2424,7 +2432,18 @@ $('btn-settings')?.addEventListener('click', () => { $('run-seed').textContent =
 $('btn-pause-settings')?.addEventListener('click', () => { $('run-seed').textContent = RUN.seed; });
 $('bright').value = settings.bright; $('bright-val').textContent = Math.round(settings.bright * 100) + '٪';
 $('bright').addEventListener('input', (e) => { settings.bright = +e.target.value; engine.brightness = settings.bright; $('bright-val').textContent = Math.round(settings.bright * 100) + '٪'; saveSettings(); });
-$('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); voice.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
+function showVoiceStatus() {
+  const st = voice.status();
+  const txt = { ok: `جاهز: ${voice.voiceName}`, loading: 'جارٍ تحميل الصوت…', none: 'لا يوجد صوت عربي: الترجمة فقط', failed: 'تعذّر النطق مراراً: الترجمة فقط في هذه الجلسة', unsupported: 'المتصفح لا يدعم تشغيل الصوت' }[st];
+  $('voice-status').textContent = txt || st;
+  $('btn-voice-test').disabled = st !== 'ok';
+}
+voice.ready.then(showVoiceStatus);
+$('chk-voice').addEventListener('change', (e) => { settings.voiceOn = e.target.checked; voice.setMuted(settings.muted || !settings.voiceOn); saveSettings(); });
+$('chk-subs').addEventListener('change', (e) => { settings.subs = e.target.checked; saveSettings(); });
+$('vvol').addEventListener('input', (e) => { settings.vvol = +e.target.value; voice.setVolume(settings.vvol); $('vvol-val').textContent = Math.round(settings.vvol * 100) + '٪'; saveSettings(); });
+$('btn-voice-test').addEventListener('click', () => { audio.init(); voice.setMuted(false); voice.speak(VOICE_TEST_LINE, { onEnd: () => voice.setMuted(settings.muted || !settings.voiceOn) }); });
+$('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
 $('chk-fps').addEventListener('change', (e) => { settings.fps = e.target.checked; $('fps').classList.toggle('hidden', !settings.fps); saveSettings(); });
 $('chk-shake').addEventListener('change', (e) => { settings.shake = e.target.checked; player.shakeScale = settings.shake ? 1 : 0; saveSettings(); });
 $('btn-settings-close').onclick = () => {

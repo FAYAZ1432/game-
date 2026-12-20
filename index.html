@@ -2,7 +2,9 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>المنشأة الحيوية: الأجنحة المحظورة</title>
   <meta name="description" content="لعبة رعب تعليمية ثلاثية الأبعاد بنظام الفصول تغطي كتاب الأحياء ١">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%A6%82%3C/text%3E%3C/svg%3E">
@@ -141,6 +143,7 @@
         <div><kbd>X</kbd><span>الأشعة السينية</span></div>
         <div><kbd>M</kbd><span>كتم الصوت</span></div>
       </div>
+      <div class="touch-help">على الجوال: العصا يساراً للحركة، واسحب يميناً للتلفت. 🖐 اليد اليسرى · 🪝 اليد اليمنى · ⤒ قفز · ⤓ انخفاض · 🏃 ركض.</div>
       <div class="title-actions">
         <button id="btn-continue" class="btn primary hidden">متابعة</button>
         <button id="btn-start" class="btn primary">لعبة جديدة</button>
@@ -224,6 +227,23 @@
         <label for="bright">السطوع <span id="bright-val"></span></label>
         <input type="range" id="bright" min="0.7" max="1.7" step="0.05" value="1.15">
         <small class="muted">الظلام يصنع الرعب، لكن يجب أن ترى الممرات والأبواب. ارفعه إن كانت الصورة معتمة على شاشتك.</small>
+      </div>
+      <h3 class="set-h">صوت الأستاذ يوسف</h3>
+      <div class="setting row">
+        <label for="chk-voice">يتحدث بصوته العربي</label>
+        <input type="checkbox" id="chk-voice" checked>
+      </div>
+      <div class="setting">
+        <label for="vvol">مستوى صوته <span id="vvol-val"></span></label>
+        <input type="range" id="vvol" min="0" max="1" step="0.05" value="0.9">
+      </div>
+      <div class="setting row">
+        <label for="chk-subs">الترجمة النصية لكلامه</label>
+        <input type="checkbox" id="chk-subs" checked>
+      </div>
+      <div class="setting row">
+        <span id="voice-status" class="muted">جارٍ تحميل الصوت…</span>
+        <button id="btn-voice-test" class="btn small">استمع</button>
       </div>
       <div class="setting row">
         <label for="chk-fps">إظهار عدّاد الفريمات</label>

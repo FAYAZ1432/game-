@@ -138,9 +138,82 @@ export class BrowserTTS {
   resume() { try { this.synth?.resume(); } catch (e) { /* ignore */ } }
 }
 
+// ---------- Pre-recorded engine: natural Arabic clips rendered offline (tools/gen-voice.py, Piper) ----------
+// audio/voice/manifest.json maps a hash of each normalised sentence to { f: file, d: seconds, e: mouth
+// envelope (25 values per second, 0..9) }. Played with an <audio> element: no keys, no service, offline.
+export const speechKey = (text) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+};
+export class ClipTTS {
+  constructor(base = './audio/voice/') {
+    this.name = 'clips';
+    this.base = base;
+    this.map = null;
+    this.el = typeof Audio !== 'undefined' ? new Audio() : null;
+    if (this.el) this.el.preload = 'auto';
+    this._cur = null; this._env = null;
+    this.ready = fetch(base + 'manifest.json').then((r) => (r.ok ? r.json() : null)).then((m) => { this.map = m?.clips || null; this.voiceName = m?.voice || 'تسجيلات'; return !!this.map; }).catch(() => false);
+  }
+  get available() { return !!(this.map && this.el); }
+  get lang() { return 'ar'; }
+  list() { return this.available ? [{ name: this.voiceName, lang: 'ar', local: true, chosen: true }] : []; }
+  has(text) { return !!this.map?.[speechKey(text)]; }
+  speak(text, { volume = 0.8, rate = 1 } = {}) {
+    const c = this.map?.[speechKey(text)];
+    if (!c) return Promise.resolve('error');
+    return new Promise((resolve) => {
+      const el = this.el;
+      let done = false;
+      const fin = (r) => { if (done) return; done = true; clearTimeout(guard); el.onended = el.onerror = null; if (this._cur === fin) { this._cur = null; this._env = null; } resolve(r); };
+      const guard = setTimeout(() => fin('error'), (c.d / rate + 4) * 1000);
+      this._cur = fin; this._env = c.e || null;
+      el.onended = () => fin('end'); el.onerror = () => fin('error');
+      el.src = this.base + c.f; el.volume = Math.min(1, volume); el.playbackRate = rate;
+      const pr = el.play(); if (pr?.catch) pr.catch(() => fin('error'));
+    });
+  }
+  // Mouth opening 0..1 now (from the clip's envelope), or null when nothing plays.
+  level() {
+    if (!this._cur || !this._env || this.el.paused) return null;
+    const v = this._env.charCodeAt(Math.min(this._env.length - 1, Math.floor(this.el.currentTime * 25))) - 48;
+    return Math.max(0, Math.min(9, v)) / 9;
+  }
+  cancel() { const f = this._cur; try { this.el?.pause(); } catch (e) { /* ignore */ } if (f) f('cancel'); }
+  pause() { try { this.el?.pause(); } catch (e) { /* ignore */ } }
+  resume() { if (this._cur) { const p = this.el.play(); if (p?.catch) p.catch(() => {}); } }
+}
+// Clips first (natural recorded voice), the browser's Arabic system voice for any sentence not recorded
+// (lines built at run time). A sentence neither can say makes the whole line subtitles-only.
+export class HybridTTS {
+  constructor() {
+    this.name = 'hybrid';
+    this.clips = new ClipTTS();
+    this.browser = new BrowserTTS();
+    this.synth = this.browser.synth;
+    this.ready = Promise.all([this.clips.ready, this.browser.ready]).then(([a, b]) => a || b);
+    this._on = null;
+  }
+  get available() { return this.clips.available || this.browser.available; }
+  get lang() { return 'ar'; }
+  get voiceName() { return this.clips.available ? `${this.clips.voiceName}${this.browser.available ? ' + ' + this.browser.voiceName : ''}` : this.browser.voiceName; }
+  list() { return [...this.clips.list(), ...this.browser.list()]; }
+  canSay(text) { return this.clips.has(text) || this.browser.available; }
+  speak(text, o) { this._on = this.clips.has(text) ? this.clips : this.browser; this._bT = performance.now(); return this._on.speak(text, o); }
+  level() {
+    if (this._on === this.clips) return this.clips.level();
+    if (this._on === this.browser && this.browser._cur) { const t = (performance.now() - this._bT) / 1000; return 0.35 + 0.5 * Math.abs(Math.sin(t * 15) * Math.sin(t * 4.7 + 1)); }
+    return null;
+  }
+  cancel() { this.clips.cancel(); this.browser.cancel(); this._on = null; }
+  pause() { this._on?.pause(); }
+  resume() { this._on?.resume(); }
+}
+
 // ---------- The game-facing voice ----------
 export class Voice {
-  constructor(engine = new BrowserTTS()) {
+  constructor(engine = new HybridTTS()) {
     this.volume = 0.8;
     this.muted = false;
     this.failed = false;       // switched off after repeated engine failures (subtitles only)
@@ -153,7 +226,9 @@ export class Voice {
     if (typeof window !== 'undefined') {
       const unlock = () => {
         window.removeEventListener('pointerdown', unlock, true); window.removeEventListener('keydown', unlock, true);
-        if (this.engine.synth && this.engine.available) { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = this.engine.lang; this.engine.synth.speak(u); } catch (e) { /* ignore */ } }
+        const c = this.engine.clips;
+        if (c?.el && !c._cur) { try { c.el.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA='; const p = c.el.play(); if (p?.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+        if (this.engine.synth && (this.engine.browser || this.engine).available) { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'ar-SA'; this.engine.synth.speak(u); } catch (e) { /* ignore */ } }
       };
       window.addEventListener('pointerdown', unlock, true); window.addEventListener('keydown', unlock, true);
     }
@@ -173,6 +248,7 @@ export class Voice {
     if (this.failed) return 'failed';
     if (!this.engine) return 'unsupported';
     if (this.engine.name === 'browser' && !this.engine.synth) return 'unsupported';
+    if (this.engine.name === 'hybrid' && !this.engine.synth && !this.engine.clips.available && this._readyDone) return 'unsupported';
     if (this.engine.available) return 'ok';
     return this._readyDone ? 'none' : 'loading';
   }
@@ -185,6 +261,7 @@ export class Voice {
     const t = normalize(text);
     const parts = chunk(t);
     if (!parts.length) return false;
+    if (this.engine.canSay && !parts.every((p) => this.engine.canSay(p.text))) return false;
     this.stop();
     const id = ++this._line;
     this._speaking = true;
@@ -225,8 +302,10 @@ export class Voice {
     if (on) this.engine.pause(); else this.engine.resume();
   }
   setMuted(m) { this.muted = m; if (m) this.stop(); }
+  // Mouth opening 0..1 of the line being spoken (lip sync), or null.
+  level() { return this._speaking && !this._paused ? (this.engine.level?.() ?? null) : null; }
   setVolume(v) { this.volume = v; }
 }
 
 export const VOICE_TEST_LINE = 'مرحباً بك في المتحف. استمع إليّ جيداً، فهناك الكثير من الأسرار التي يجب أن تكتشفها قبل أن تتمكن من الخروج.';
-export { normalize as normalizeSpeech };
+export { normalize as normalizeSpeech, chunk as chunkSpeech };

@@ -571,3 +571,41 @@ body.crouched #hud::after {
 .panel.chapter-done { max-width: 620px; text-align: center; }
 .panel.chapter-done small { color: var(--accent); font-weight: 700; letter-spacing: 1px; }
 .panel.chapter-done h2 { font-size: 30px; margin: 6px 0 12px; }
+
+.set-h { font-size: 14px; color: var(--accent); margin: 14px 0 4px; }
+/* ---------- Touch controls (phones / tablets) ---------- */
+.touch-help { display: none; font-size: 13px; color: #cfe; margin: 8px 0; }
+html.touch .touch-help { display: block; }
+html.touch .controls-grid { display: none; }
+html.touch body { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+#touch-ui { position: fixed; inset: 0; z-index: 30; pointer-events: none; }
+#touch-ui > * { pointer-events: none; }
+#touch-ui.active > #t-stick-zone, #touch-ui.active > #t-look-zone, #touch-ui.active .t-btn { pointer-events: auto; }
+#touch-ui:not(.active) #t-btns, #touch-ui:not(.active) #t-stick { opacity: 0; }
+#t-stick-zone { position: absolute; left: 0; bottom: 0; width: 42%; height: 62%; touch-action: none; }
+#t-look-zone { position: absolute; right: 0; top: 0; width: 58%; height: 100%; touch-action: none; }
+#t-stick { position: absolute; left: calc(90px + env(safe-area-inset-left)); top: 62%; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.22); background: rgba(10,20,20,0.25); transition: opacity .2s; }
+#t-stick.on { border-color: rgba(94,240,182,0.6); }
+#t-knob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; background: rgba(94,240,182,0.35); border: 2px solid rgba(255,255,255,0.5); }
+.t-btn { position: absolute; border-radius: 50%; border: 2px solid rgba(255,255,255,0.28); background: rgba(8,14,16,0.45); color: #fff; font-size: 24px; display: grid; place-items: center; touch-action: none; -webkit-tap-highlight-color: transparent; backdrop-filter: blur(2px); }
+.t-btn.down { background: rgba(94,240,182,0.45); transform: scale(0.94); }
+.t-btn.on { border-color: #5ef0b6; box-shadow: 0 0 10px rgba(94,240,182,0.6); }
+.b-main { width: 84px; height: 84px; right: calc(26px + env(safe-area-inset-right)); bottom: calc(34px + env(safe-area-inset-bottom)); font-size: 34px; }
+.b-hook { width: 66px; height: 66px; right: calc(122px + env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); font-size: 28px; }
+.b-jump { width: 60px; height: 60px; right: calc(124px + env(safe-area-inset-right)); bottom: calc(20px + env(safe-area-inset-bottom)); }
+.b-crouch { width: 54px; height: 54px; right: calc(198px + env(safe-area-inset-right)); bottom: calc(22px + env(safe-area-inset-bottom)); }
+.b-run { width: 56px; height: 56px; right: calc(198px + env(safe-area-inset-right)); bottom: calc(90px + env(safe-area-inset-bottom)); }
+.b-small { width: 44px; height: 44px; font-size: 19px; top: calc(10px + env(safe-area-inset-top)); }
+#t-torch { left: calc(118px + env(safe-area-inset-left)); } #t-xray { left: calc(168px + env(safe-area-inset-left)); } #t-phone { left: calc(218px + env(safe-area-inset-left)); } #t-pause { left: calc(268px + env(safe-area-inset-left)); }
+html.touch #quick-bar .chip:not(.key) { display: none; }
+html.touch #objectives { max-height: 34vh; overflow: hidden; }
+#t-rotate { display: none; position: fixed; inset: 0; background: #050808; color: #dfe; z-index: 99; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; pointer-events: auto; }
+#t-rotate div { font-size: 54px; }
+@media (orientation: portrait) { html.touch #t-rotate { display: flex; } }
+html.touch #hud .tools, html.touch #crosshair { pointer-events: none; }
+@media (max-height: 480px) { html.touch #objectives { font-size: 11px; max-width: 38vw; } html.touch #room-card { transform: scale(0.85); transform-origin: top right; } }
+@media (max-height: 480px) {
+  html.touch #subtitle { max-width: 52vw; left: 50%; transform: translateX(-50%); bottom: 12px; padding: 6px 12px; }
+  html.touch #subtitle span { font-size: 14px; line-height: 1.55; }
+  html.touch #cctv { transform: scale(0.72); transform-origin: top left; }
+}

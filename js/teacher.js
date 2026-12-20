@@ -267,7 +267,9 @@ export class Teacher {
     }
     // Talking jaw.
     this.talkT = Math.max(0, this.talkT - dt);
-    const talk = this.talkT > 0 ? 0.08 + 0.09 * Math.abs(Math.sin(t * 17) * Math.sin(t * 5.3 + 1)) : 0;
+    // Lip sync: the clip's loudness envelope when he really speaks, otherwise a generic jaw flap.
+    const lv = Teacher.levelFn ? Teacher.levelFn() : null;
+    const talk = lv !== null && lv !== undefined ? 0.02 + lv * 0.2 : this.talkT > 0 ? 0.08 + 0.09 * Math.abs(Math.sin(t * 17) * Math.sin(t * 5.3 + 1)) : 0;
     this.jaw.rotation.x = damp(this.jaw.rotation.x, talk, 20, dt);
     // Fall (crushed / collapsed): topple sideways onto the floor, head toward the player.
     if (this.fallT >= 0) {

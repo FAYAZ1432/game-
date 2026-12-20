@@ -358,6 +358,7 @@ export class Audio {
       this.metalHit(3.8, 0.4);
     } else {
       // slide / keypad: a relay clunk (keypad beep), stiction squeal, rollers rumbling on the rail, end bump.
+      if (kind === 'gear') for (let i = 0; i < 24; i++) this._noise(0.02, { type: 'bandpass', freq: 900 + (i % 3) * 300, q: 5, gain: 0.07, when: 0.3 + i * 0.12 });
       if (kind === 'keypad') [988, 1319].forEach((f, i) => this._tone(f, 0.08, { gain: 0.06, type: 'sine', when: i * 0.1, out: this.ui }));
       this.metalHit(0.1, 0.2);
       this._tone(1200, 0.35, { type: 'square', gain: 0.025, slideTo: 700, when: 0.25 });
@@ -719,6 +720,14 @@ export class Audio {
     if (!this.ctx) return;
     this._noise(0.09, { type: 'bandpass', freq: 2100, q: 0.8, gain: 0.07, attack: 0.003, decay: 0.09, pan });
     this._tone(1400, 0.02, { gain: 0.03, type: 'square', when: 0.02, pan });
+  }
+  // A machine powering up: relay clack, a motor spinning up, a rising whine (lock mechanisms, zone entry).
+  machineStart() {
+    if (!this.ctx) return;
+    this.metalHit(0, 0.25);
+    this._tone(40, 1.8, { type: 'sawtooth', gain: 0.14, slideTo: 120, attack: 0.3, when: 0.05 });
+    this._tone(220, 1.6, { type: 'sine', gain: 0.04, slideTo: 880, attack: 0.5, when: 0.2 });
+    this._noise(1.6, { type: 'bandpass', freq: 600, q: 2, gain: 0.08, attack: 0.4, decay: 1.6, sweepTo: 1800, when: 0.1 });
   }
   // CCTV speaker keyed on: relay click, squelch and a breath of static (off: the tail of the squelch).
   cctvOn(pan = 0) {

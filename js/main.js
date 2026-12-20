@@ -12,6 +12,7 @@ import { Engine } from './engine.js';
 import { Gallery, LAYOUT, setRunPlan, setDecayQuality } from './gallery.js';
 import { loadRun, freshRun } from './runplan.js';
 import { Puzzles } from './puzzles.js';
+import { ZONES, zoneOf } from './industry.js';
 import { Atmos } from './atmos.js';
 import { Monster } from './monster.js';
 import { Player } from './player.js';
@@ -857,6 +858,9 @@ function openLock(r) {
 }
 function lockSolved(r, i) {
   r.lockDone[i] = true;
+  r.updateLockLamps();
+  audio.machineStart();
+  gallery.flicker = 0.4; setTimeout(() => { gallery.flicker = 0; }, 500);
   r.lockHintT = 0; r.lockHintLvl = 0;
   audio.metalHit?.(0, 0.3);
   player.addTrauma(0.05);
@@ -891,6 +895,30 @@ function winchPulled(L) {
   }
   L.done = true;
   lockSolved(r, n.i);
+}
+// Story documents: read in the exhibit panel (Youssef can read them aloud), kept in the phone.
+function readNote(r, note) {
+  S.notesRead = S.notesRead || new Set();
+  const first = !S.notesRead.has(note);
+  S.notesRead.add(note);
+  audio.click();
+  input.unlock();
+  ui.openInfo({ group: '📄 وثيقة من أرشيف المنشأة', name: note.title, sci: '' }, {
+    steps: [{ icon: '📄', title: note.title, html: `<p class="note-text">${note.text}</p>` }],
+    onClose: () => lockPointer(),
+  });
+  if (first) ui.message(`📄 ${note.title}: ${note.text}`, true);
+}
+// Entering a new zone of the facility: letterbox, its name, a machine sting and a tremor.
+function zoneIntro(i) {
+  const z = ZONES[zoneOf(i)];
+  ui.letterbox(true);
+  ui.caption(`المنطقة ${toAr(zoneOf(i))} · ${z.name}`);
+  audio.machineStart(); audio.rumble(0.3, 2.2);
+  player.addTrauma(0.15);
+  gallery.flicker = 0.6;
+  setTimeout(() => { gallery.flicker = 0; }, 900);
+  setTimeout(() => { if (!S.cine && !S.intro) { ui.letterbox(false); ui.caption(null); } }, 3400);
 }
 // Gradual hints while a lock is pending on the upper floor (never during a chase or a prowl; never the answer).
 const HINT_AT = [60, 120, 200];
@@ -954,6 +982,7 @@ function interact() {
     case 'door': if (!r.arena && r.doorState === 'locked') { if (r.locksDone) openQuiz(r); else openLock(r); } break;
     case 'clue': readClue(r, it.clue); break;
     case 'pickup': pickUp(r, it); break;
+    case 'note': readNote(r, it.note); break;
     case 'pc': openPC(); break;
     case 'secret': openSecret(r, it.secret); break;
     default: break;
@@ -1191,6 +1220,7 @@ function enterNext() {
   const prevIdx = S.room, prev = curRoom();
   if (prevIdx === COUNT - 1) { enterArena(); return; }
   S.room++;
+  const idx0 = S.room;
   const next = gallery.ensure(S.room);
   prev.slamDoor();
   next.seal();
@@ -1205,7 +1235,9 @@ function enterNext() {
   S.hunt = { t: 0, next: 50 };
   // It comes out to prowl in every odd corridor and sometimes in the others, at a random moment.
   if (S.prowl) endProwl(true);
-  S.prowlDone = !(S.room % 2 === 1 || Math.random() < 0.35);
+  // How often it prowls depends on the zone: rarely in the archives, more in the labs, always among the machines.
+  const zq = zoneOf(S.room);
+  S.prowlDone = !(zq === 3 || S.room % 2 === 1 || Math.random() < (zq === 2 ? 0.55 : 0.35));
   S.prowlAt = STEALTH.AT[0] + Math.random() * (STEALTH.AT[1] - STEALTH.AT[0]);
   S.keyHint = { i: 0, t: 0 };
   player.drainMul = 1;
@@ -1213,6 +1245,7 @@ function enterNext() {
   gallery.alarm.intensity = 0; gallery.flicker = 0;
   gallery.focus(S.room);
   ui.setRoom(S.room);
+  if (zoneOf(S.room) !== zoneOf(prevIdx)) setTimeout(() => { if (S.phase === 'play' && S.room === idx0) zoneIntro(idx0); }, 1100);
   objectives();
   S.dreadT = 25 + Math.random() * 15;
   const idx = S.room;
@@ -1771,6 +1804,7 @@ function hintFor(it) {
     case 'pc': return '🖥️ قاعدة بيانات المفصليات';
     case 'clue': return it.room.foundClues.has(it.clue) ? '📝 مدوَّنة في دفتر الأدلة' : '🖐️ اقرأ اللوحة ودوّنها';
     case 'pickup': return it.item.kind === 'fuse' ? '🖐️ خذ المصهر' : '🖐️ خذ مقبض الونش';
+    case 'note': return S.notesRead?.has(it.note) ? '📄 وثيقة مقروءة' : '📄 اقرأ الوثيقة';
     case 'secret': return {
       curtain: '🔦 الستارة تتحرك… خلفها فراغ. أزِحها بيدك اليسرى',
       painting: '🔦 اللوحة ليست مثبتة بالجدار… ادفعها بيدك اليسرى',
@@ -2200,7 +2234,7 @@ if (DEBUG) {
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },
-      voice, RUN, puzzles, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
+      voice, RUN, puzzles, readNote, zoneIntro, openLock, readClue, pickUp, winchPulled, lockSolved, startEntryCine, endEntryCine, startProwl, spawnProwler, endProwl, damageColumn, collapseColumns, warmNext,
       reach, pullLever, leverPulled, useLeftHand, setHover: (o, pt) => { hover = o; if (pt) hoverPoint.copy(pt); },
     },
   });

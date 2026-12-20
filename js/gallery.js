@@ -25,10 +25,12 @@ import { ROOM, DOOR, ATMOS, ARENA, FIGHT } from './config.js';
 import { ROOMS, ORGAN_GROUP } from './content.js';
 import * as M from './materials.js';
 import { V, UNIT, scaleUV, lathe, ridge, bake, disposeTree } from './geo.js';
-import { industrialDoor, DOOR_KINDS } from './doors.js';
+import { industrialDoor, DOOR_KINDS, lockLamps } from './doors.js';
 import { clueLines } from './puzzles.js';
 import { buildDecay } from './decay.js';
-import { subSeed } from './runplan.js';
+import { buildIndustry } from './industry.js';
+import { subSeed, SOCKETS } from './runplan.js';
+import { STORY } from './content.js';
 import { WING_NAMES } from './curriculum.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
@@ -1021,6 +1023,7 @@ class Room {
     this._buildKey();
     this.hidden.forEach((h) => this._dressRoom(a, h));
     this._buildClues(a);
+    this._buildNote(a);
     this._buildEntrances(a);
     this._buildNave(a);
     this._buildStores(a);
@@ -1031,6 +1034,8 @@ class Room {
     this.arch = null;
     // Years of neglect: pipes, leaks, litter (instanced, seeded by the run so it differs every playthrough).
     buildDecay(this, { Z: (d) => this.Z(d), GX, HG, ST, MZ, UP, D, TR, AL, ALC: this.L.ALC_DOOR, DOOR_W, first: this.first }, subSeed(RUN_PLAN?.seed ?? 1, 5000 + this.index), DECAY_Q);
+    // The facility's bones and this zone's identity (ducts, fan, cabinets, freight elevator, landmark machines).
+    this.industry = buildIndustry(this, { GX, H, ST, MZ, D, UP });
   }
 
   // Which candidate spot hides each room's entrance, and what disguises it (fixed per section).
@@ -1229,9 +1234,11 @@ class Room {
   _buildDoor() {
     // Industrial door; its kind comes from the run plan (seeded), else a fixed rotation by section.
     this.doorKind = this.doorKind || DOOR_KINDS[(this.index * 3 + 1) % DOOR_KINDS.length];
+    if (this.locks.length >= 2 && !['hook', 'keypad'].includes(this.doorKind)) this.doorKind = 'gear';   // multi-lock: geared door
     const d = industrialDoor(this, this.z1, UP, { kind: this.doorKind, hitMat, ownGlow });
     Object.assign(this, { leaves: d.leaves, lockMat: d.lockMat, lockLamp: d.lockLamp, doorCollider: d.collider, doorAnim: d.anim, doorLever: d.lever });
     if (d.lever) this._buildWinch(d.lever);
+    if (this.locks.length) { this.lockLampSet = lockLamps(this, this.z1, UP, this.locks.length + 1, ownGlow); this.updateLockLamps(); }
     this.doorT = 0;
     this.doorState = 'locked'; // locked | opening | open | slam | sealed
     if (this.last) {
@@ -1362,6 +1369,23 @@ class Room {
       }
     }
   }
+  // Story document: a clipboard on the wall of a free socket (one not used by this corridor's locks).
+  _buildNote(a) {
+    const note = STORY.notes?.[this.index];
+    if (!note) return;
+    const used = new Set(this.locks.flatMap((L) => [...L.clues, ...L.items]).map((c) => c.socket.k + ':' + c.socket.w));
+    const free = SOCKETS.filter((sk) => !used.has(sk.k + ':' + sk.w));
+    if (!free.length) return;
+    const sk = free[Math.floor(this.rng() * free.length)], p = this.socketPos(sk), ry = p.face > 0 ? 0 : Math.PI;
+    const board = addMesh(a, boxG(0.34, 0.46, 0.02, 1), M.paint(0x5a4026, 0.8, 0), p.x, 1.45, p.z + p.face * 0.012, NC);
+    board.rotation.y = ry;
+    const clip = addMesh(a, boxG(0.14, 0.05, 0.03, 1), M.metal(0x8a8f94, 0.35), p.x, 1.66, p.z + p.face * 0.03, NC);
+    clip.rotation.y = ry;
+    const paper = new THREE.Mesh(new THREE.PlaneGeometry(0.29, 0.38), M.paint(0xd9d2bf, 0.95, 0));
+    paper.position.set(p.x, 1.43, p.z + p.face * 0.024); paper.rotation.set(0, ry, 0.03);
+    paper.userData.interact = { type: 'note', room: this, note };
+    this.group.add(paper); this.hits.push(paper);
+  }
   // The hook door's winch: a lever the right hand can tug (like the atrium gate lever).
   _buildWinch(lv) {
     const lever = {
@@ -1379,6 +1403,7 @@ class Room {
   // Lock state helpers for main.js.
   get nextLock() { const i = this.lockDone.indexOf(false); return i < 0 ? null : { i, lock: this.locks[i] }; }
   get locksDone() { return this.lockDone.every(Boolean); }
+  updateLockLamps() { this.lockLampSet?.set(this.lockDone.filter(Boolean).length + (this.quizState === 'solved' ? 1 : 0)); }
   cluesOf(L) { return L.clues.filter((c) => this.foundClues.has(c)); }
   // Where the player still has to look for lock L (the hidden room of a missing clue / item), or null.
   missingRoomOf(L) {
@@ -2356,10 +2381,11 @@ class Room {
   }
   get allViewed() { return this.exhibits.every((e) => e.viewed); }
   get viewedCount() { return this.exhibits.filter((e) => e.viewed).length; }
-  setSolved() { this.quizState = 'solved'; this.drawScreen(); }
+  setSolved() { this.quizState = 'solved'; this.drawScreen(); this.updateLockLamps?.(); }
   resetQuiz() { if (this.quizState === 'solved') this.quizState = this.allViewed ? 'ready' : 'locked'; this.drawScreen(); }
 
   update(dt, t) {
+    this.industry?.update(dt, t);
     for (const e of this.exhibits) if (e.spin) e.turntable.rotation.y += dt * 0.25;
     for (const l of this.lamps) if (l.flicker) l.mat.emissiveIntensity = l.base * (Math.sin(t * 13 + this.index) > 0.93 || Math.sin(t * 2.7) > 0.985 ? 0.15 : 1);
     this._updateDoor(dt);

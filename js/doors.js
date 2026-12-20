@@ -19,7 +19,7 @@ import { textTexture } from './textures.js';
 
 const { DOOR_W, DOOR_H, WALL } = ROOM;
 const HALF = WALL / 2;
-export const DOOR_KINDS = ['slide', 'heavy', 'security', 'keypad', 'hook'];
+export const DOOR_KINDS = ['slide', 'heavy', 'security', 'keypad', 'hook'];   // + 'gear' (multi-lock doors)
 
 // ---------- Procedural textures (seeded, made once) ----------
 function rng(seed) { let s = seed >>> 0; return () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -105,7 +105,7 @@ function plateTex(key) { return tex(`plate:${key}`, () => { const p = PLATES[key
 // ---------- Shared materials ----------
 const matCache = new Map();
 const mat = (key, make) => { if (!matCache.has(key)) matCache.set(key, make()); return matCache.get(key); };
-const PAINT = { slide: '#5d6b4f', heavy: '#4f5a63', security: '#3d4650', keypad: '#5a6470', hook: '#7a5a22' };
+const PAINT = { slide: '#5d6b4f', heavy: '#4f5a63', security: '#3d4650', keypad: '#5a6470', hook: '#7a5a22', gear: '#5a2a22' };
 function leafMat(kind) {
   return mat(`leaf:${kind}`, () => {
     const t = wornPaint(PAINT[kind], kind.length * 977 + kind.charCodeAt(0));
@@ -187,7 +187,7 @@ export function industrialDoor(owner, zf, y0, { kind = 'slide', exit = false, hi
   for (let i = 0; i <= 12; i++) a.add(rivet(-W2 - 0.3 + i * (DOOR_W + 0.6) / 12, y0 + DOOR_H + 0.43, zc + 0.11, 0.018));
   a.add(box(bare(), 0, y0 + 0.015, zf + 0.05, DOOR_W, 0.03, WALL + 0.3));
   // Warning plate over the header (left), lamp housing (right).
-  const plateKey = exit ? 'exit' : { slide: 'restricted', heavy: 'danger', security: 'restricted', keypad: 'code', hook: 'winch' }[kind];
+  const plateKey = exit ? 'exit' : { slide: 'restricted', heavy: 'danger', security: 'restricted', keypad: 'code', hook: 'winch', gear: 'danger' }[kind];
   a.add(box(plateM(plateKey), -0.55, y0 + DOOR_H + 0.3, zc + 0.11, 1.0, 0.36, 0.01));
   a.add(box(st, 1.15, y0 + DOOR_H + 0.3, zc + 0.12, 0.24, 0.24, 0.06));
   a.add(P(UNIT.ring, black(), 1.15, y0 + DOOR_H + 0.3, zc + 0.17, 0.09, 0.09, 0.4));
@@ -202,7 +202,7 @@ export function industrialDoor(owner, zf, y0, { kind = 'slide', exit = false, hi
   // Mechanical profile: a stiction delay, a heavy roll, a small overshoot bump at the end.
   const mech = (k) => { const s = Math.max(0, (k - 0.06) / 0.94); return s < 1 ? 1 - Math.pow(1 - s, 2.4) + Math.sin(s * Math.PI) * 0.012 : 1; };
 
-  if (kind === 'slide' || kind === 'keypad') {
+  if (kind === 'slide' || kind === 'keypad' || kind === 'gear') {
     // Top rail + roller trolleys (moving with the leaves).
     a.add(box(st, 0, y0 + DOOR_H + 0.05, zl + 0.13, DOOR_W * 2 + 0.6, 0.12, 0.1));
     a.add(box(bare(), 0, y0 + DOOR_H - 0.01, zl + 0.13, DOOR_W * 2 + 0.6, 0.02, 0.06));
@@ -211,6 +211,33 @@ export function industrialDoor(owner, zf, y0, { kind = 'slide', exit = false, hi
       const leaf = buildLeaf(kind, lw, DOOR_H - 0.04, { ribs: 3, handle: -s, porthole: kind === 'slide' });
       const p = addLeaf(leaf, s * lw / 2, yc - 0.02, zl, s * lw / 2);
       for (const rx of [-lw / 3, lw / 3]) { const r = P(UNIT.cyl, bare(), rx, DOOR_H / 2 + 0.02, 0.13, 0.05, 0.04, 0.05, Math.PI / 2, 0, 0); r.userData.roller = true; p.add(r); }
+    }
+    let gears = null, arms = null;
+    if (kind === 'gear') {
+      // Mechanical door: two big cogwheels on the header drive the leaves through toothed racks; two
+      // hydraulic arms brace the leaves. Gears turn and arms swing with the opening.
+      gears = [-1, 1].map((s) => {
+        const g = new THREE.Group(), r = 0.62, n = 16;
+        g.add(P(UNIT.cyl, st, 0, 0, 0, r * 0.84, 0.12, r * 0.84, Math.PI / 2, 0, 0));
+        for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; g.add(box(st, Math.cos(a) * r * 0.92, Math.sin(a) * r * 0.92, 0, r * 0.2, r * 0.18, 0.12, 0, 0, a)); }
+        for (let i = 0; i < 6; i++) { const a = (i / 6) * Math.PI * 2; g.add(box(bare(), Math.cos(a) * r * 0.45, Math.sin(a) * r * 0.45, 0.07, r * 0.7, 0.06, 0.03, 0, 0, a)); }
+        g.add(P(UNIT.cyl, bare(), 0, 0, 0.08, 0.12, 0.2, 0.12, Math.PI / 2, 0, 0));
+        const m = new THREE.Group(); m.add(bake(g, { respectCast: true }));
+        m.position.set(s * (W2 - 0.25), y0 + DOOR_H + 0.78, zl + 0.22);
+        grp.add(m);
+        a.add(box(hazard(), s * (W2 - 0.25), y0 + DOOR_H + 0.78, zl + 0.1, 1.45, 1.45, 0.02));
+        return m;
+      });
+      a.add(box(st, 0, y0 + DOOR_H + 0.16, zl + 0.2, DOOR_W * 2, 0.09, 0.06));          // rack
+      for (let i = 0; i < 40; i++) a.add(box(bare(), -DOOR_W + i * (DOOR_W * 2) / 40, y0 + DOOR_H + 0.23, zl + 0.2, 0.03, 0.05, 0.05));
+      arms = [-1, 1].map((s) => {
+        const arm = new THREE.Group();
+        arm.add(P(UNIT.cyl, st, 0, -0.45, 0, 0.06, 0.9, 0.06));
+        arm.add(P(UNIT.cyl, bare(), 0, -1.05, 0, 0.035, 0.6, 0.035));
+        arm.position.set(s * (W2 + 0.35), y0 + DOOR_H + 0.1, zl + 0.3);
+        grp.add(arm);
+        return arm;
+      });
     }
     if (kind === 'keypad') {
       // Keypad post beside the door: housing, 12 keys, a card slot, a status strip.
@@ -228,6 +255,8 @@ export function industrialDoor(owner, zf, y0, { kind = 'slide', exit = false, hi
         p.position.y = yc - 0.02 + (k > 0.02 && k < 0.98 ? Math.sin(k * 90) * 0.003 : 0);   // rail chatter
         for (const c of p.children) if (c.userData.roller) c.rotation.y = dx * 12;
       }
+      if (gears) gears.forEach((g, i) => { g.rotation.z = (i ? -1 : 1) * dx * 3.2; });
+      if (arms) arms.forEach((r, i) => { r.rotation.z = (i ? 1 : -1) * (0.15 + m * 0.75); });
     };
   } else if (kind === 'heavy') {
     // Two blast leaves hinged at the jambs: fat barrel hinges, swing away (toward -z) with inertia.
@@ -305,4 +334,21 @@ export function industrialDoor(owner, zf, y0, { kind = 'slide', exit = false, hi
   owner.hits.push(hit);
   anim(0);
   return { leaves, lockMat, lockLamp, collider, hit, kind, anim, lever };
+}
+
+// Lock indicator: one lamp per lock of the door (+1 for the quiz), stacked on the right jamb. Red = still
+// locked, green = solved. set(n) lights the first n. Materials are owned by the section (disposed with it).
+export function lockLamps(owner, zf, y0, n, ownGlow) {
+  const zc = zf + HALF, x = DOOR_W / 2 + 0.19 - 0.13, mats = [];
+  for (let i = 0; i < n; i++) {
+    const m = owner.own(ownGlow(0xff2020, 2.4));
+    const lamp = new THREE.Mesh(UNIT.sphere, m);
+    lamp.scale.set(0.045, 0.045, 0.03);
+    lamp.position.set(x, y0 + 2.3 - i * 0.16, zc + 0.11);
+    owner.group.add(lamp);
+    const ring = new THREE.Mesh(UNIT.ring, black()); ring.scale.set(0.055, 0.055, 0.3); ring.position.copy(lamp.position); ring.position.z -= 0.005;
+    owner.group.add(ring);
+    mats.push(m);
+  }
+  return { set(k) { mats.forEach((m, i) => m.emissive.setHex(i < k ? 0x20ff60 : 0xff2020)); } };
 }

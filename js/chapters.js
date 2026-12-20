@@ -3,15 +3,14 @@
 // creature with its own behaviour, its own opening, story file and ending. Chapter 8 (arthropods) is the
 // original full campaign (10 corridors + the final hall); the others run their rooms then return to the hub.
 //
-// SOURCE RULE (see curriculum.js): chapter and lesson TITLES come from official lesson-plan pages of
-// منصة عين (lplan.ien.edu.sa, seen in search results) or from the public table of contents; each lesson
-// says which (src). The scientific statements in the rooms are standard secondary-level biology and are
-// flagged verified:false until checked page by page against the official textbook PDF.
+// SOURCE RULE (see curriculum.js): chapter and lesson TITLES are taken from the table of contents of the
+// official textbook (الأحياء 1، طبعة 1447هـ / 2025، pp. 5-6). Chapter 9 is NOT in that book (it has 8
+// chapters): it stays playable but is labelled as enrichment outside the book. The scientific statements
+// in the rooms are checked against the book lesson by lesson (docs/CURRICULUM_MAPPING.md).
 import { ROOMS as ARTHROPOD_ROOMS } from './content.js';
 import { registerGroupFacts } from './content.js';
 
-// src: 'ien' = official lesson-plan title seen on lplan.ien.edu.sa; 'toc' = public table of contents;
-// 'struct' = lesson implied by the chapter's structure (title to be confirmed against the book).
+// src: 'book' = lesson title from the official textbook's table of contents; 'outside' = not in the book.
 const L = (title, src) => ({ title, src });
 
 const q = (text, right, wrong, why) => ({ q: text, o: [right, ...wrong], a: 0, e: why });
@@ -20,7 +19,7 @@ const ex = (id, kind, name, group, icon, sci, points, sound = 'rustle') => ({ id
 export const CHAPTERS = [
   {
     id: 1, title: 'دراسة الحياة', wing: 'مختبر الملاحظة', accent: 0x7ad8ff, tint: 0x8ab8d8,
-    lessons: [L('مدخل إلى علم الأحياء', 'toc'), L('طبيعة العلم وطرائقه', 'toc')],
+    lessons: [L('مدخل إلى علم الأحياء', 'book'), L('طبيعة العلم وطرائقه', 'book')],
     creature: { type: 'observer', name: 'الرّاصد', hint: 'لا يتحرك ما دمتَ تنظر إليه. لا تُدر ظهرك له.' },
     opening: 'مختبر الملاحظة · الجناح الأول',
     rooms: [
@@ -80,7 +79,7 @@ export const CHAPTERS = [
   },
   {
     id: 2, title: 'تنظيم تنوع الحياة', wing: 'أرشيف التصنيف', accent: 0xd8c87a, tint: 0xc8b88a,
-    lessons: [L('تاريخ التصنيف', 'toc'), L('التصنيف الحديث', 'toc')],
+    lessons: [L('تاريخ التصنيف', 'book'), L('التصنيف الحديث', 'book')],
     creature: { type: 'classifier', name: 'المُصنِّف', hint: 'أعمى، يصنّف الأصوات. امشِ ببطء أو انخفض.' },
     opening: 'أرشيف التصنيف · الجناح الثاني',
     rooms: [
@@ -134,11 +133,26 @@ export const CHAPTERS = [
     outro: 'بطاقة ممزقة: «العيّنة العاشرة — الشعبة: مفصليات. الملاحظات: محذوفة بأمر الإدارة.»',
   },
   {
-    id: 3, title: 'البكتيريا والفيروسات', wing: 'غرفة العزل', accent: 0x8aff6a, tint: 0x7ad88a,
-    lessons: [L('البكتيريا', 'toc'), L('الفيروسات والبريونات', 'toc')],
+    id: 3, title: 'الفيروسات والبكتيريا', wing: 'غرفة العزل', accent: 0x8aff6a, tint: 0x7ad88a,
+    lessons: [L('الفيروسات والبريونات', 'book'), L('البكتيريا', 'book')],
     creature: { type: 'phage', name: 'العاثية', hint: 'تندفع ثم تتوقف لتحقن. اهرب حين تتوقف.' },
     opening: 'غرفة العزل · الجناح الثالث',
     rooms: [
+      { title: 'الفيروسات والبريونات', accent: 0xc8ff4a, exhibits: [
+        ex('c3phage', 'phage', 'العاثية (آكلة البكتيريا)', 'الفيروسات', '🧪', 'Bacteriophage', [
+          '<b>الفيروس</b> مادة وراثية (DNA أو RNA) داخل <b>غلاف بروتيني (محفظة)</b>، وليس خلية.',
+          'لا يتكاثر إلا <b>داخل خلية عائل</b>؛ والعاثية تحقن مادتها الوراثية في البكتيريا.',
+        ], 'whine'),
+        ex('c3virus', 'virus', 'فيروس مغلَّف', 'الفيروسات', '🧪', 'Virus', [
+          'في <b>الدورة المحللة</b> يتكاثر الفيروس ثم يفجّر الخلية؛ وفي <b>الدورة الاندماجية</b> يندمج بمادة العائل ويبقى كامناً.',
+          '<b>البريونات</b> بروتينات مُعدية تسبب أمراضاً تصيب الدماغ.',
+        ], 'whine'),
+      ], questions: [
+        q('يتكون الفيروس من:', 'مادة وراثية داخل غلاف بروتيني', ['خلية كاملة بنواة', 'جدار خلوي وسوط', 'سيتوبلازم وميتوكندريا'], 'الفيروس ليس خلية.'),
+        q('الدورة التي تنتهي بانفجار الخلية العائلة:', 'الدورة المحللة', ['الدورة الاندماجية', 'الانشطار الثنائي', 'الاقتران'], 'المحللة تحلل الخلية.'),
+        q('البريون عبارة عن:', 'بروتين مُعدٍ', ['بكتيريا صغيرة', 'فطر وحيد الخلية', 'فيروس مغلف'], 'بروتين مُعدٍ.'),
+        q('لا يستطيع الفيروس التكاثر إلا:', 'داخل خلية عائل', ['في الماء', 'في الهواء', 'وحده في التربة'], 'يحتاج آلية خلية العائل.'),
+      ] },
       { title: 'البكتيريا', accent: 0x8aff6a, exhibits: [
         ex('c3rod', 'bacillus', 'بكتيريا عصوية', 'البكتيريا', '🦠', 'Bacillus', [
           'البكتيريا <b>بدائيات نوى</b>: لا نواة محاطة بغشاء، ومادتها الوراثية في <b>منطقة نووية</b>.',
@@ -155,21 +169,6 @@ export const CHAPTERS = [
         q('تتكاثر البكتيريا لاجنسياً بـ:', 'الانشطار الثنائي', ['التبرعم فقط', 'الأبواغ الجنسية', 'التجدد'], 'الانشطار الثنائي.'),
         q('تركيب تستخدمه بعض البكتيريا للحركة:', 'السوط', ['الجدار الخلوي', 'المنطقة النووية', 'المحفظة'], 'الأسواط للحركة.'),
         q('البكتيريا الكروية تسمى:', 'المكورات', ['العصويات', 'الحلزونيات', 'الفيروسات'], 'الكروية = مكورات.'),
-      ] },
-      { title: 'الفيروسات والبريونات', accent: 0xc8ff4a, exhibits: [
-        ex('c3phage', 'phage', 'العاثية (آكلة البكتيريا)', 'الفيروسات', '🧪', 'Bacteriophage', [
-          '<b>الفيروس</b> مادة وراثية (DNA أو RNA) داخل <b>غلاف بروتيني (محفظة)</b>، وليس خلية.',
-          'لا يتكاثر إلا <b>داخل خلية عائل</b>؛ والعاثية تحقن مادتها الوراثية في البكتيريا.',
-        ], 'whine'),
-        ex('c3virus', 'virus', 'فيروس مغلَّف', 'الفيروسات', '🧪', 'Virus', [
-          'في <b>الدورة المحللة</b> يتكاثر الفيروس ثم يفجّر الخلية؛ وفي <b>الدورة الاندماجية</b> يندمج بمادة العائل ويبقى كامناً.',
-          '<b>البريونات</b> بروتينات مُعدية تسبب أمراضاً تصيب الدماغ.',
-        ], 'whine'),
-      ], questions: [
-        q('يتكون الفيروس من:', 'مادة وراثية داخل غلاف بروتيني', ['خلية كاملة بنواة', 'جدار خلوي وسوط', 'سيتوبلازم وميتوكندريا'], 'الفيروس ليس خلية.'),
-        q('الدورة التي تنتهي بانفجار الخلية العائلة:', 'الدورة المحللة', ['الدورة الاندماجية', 'الانشطار الثنائي', 'الاقتران'], 'المحللة تحلل الخلية.'),
-        q('البريون عبارة عن:', 'بروتين مُعدٍ', ['بكتيريا صغيرة', 'فطر وحيد الخلية', 'فيروس مغلف'], 'بروتين مُعدٍ.'),
-        q('لا يستطيع الفيروس التكاثر إلا:', 'داخل خلية عائل', ['في الماء', 'في الهواء', 'وحده في التربة'], 'يحتاج آلية خلية العائل.'),
       ] },
       { title: 'مختبر الحجر الصحي', accent: 0xa8ff8a, exhibits: [
         ex('c3rod2', 'bacillus', 'مستعمرة الحجر', 'البكتيريا', '🦠', 'Bacillus', [
@@ -191,7 +190,7 @@ export const CHAPTERS = [
   },
   {
     id: 4, title: 'الطلائعيات', wing: 'أحواض المستنقع', accent: 0x6ad8c8, tint: 0x6ac8a8,
-    lessons: [L('مدخل إلى الطلائعيات', 'toc'), L('تنوع الطلائعيات', 'toc')],
+    lessons: [L('مدخل إلى الطلائعيات', 'book'), L('تنوع الطلائعيات', 'book')],
     creature: { type: 'amoeba', name: 'المُبتلِعة', hint: 'بطيئة ولا تفقد أثرك أبداً. لا تتوقف.' },
     opening: 'أحواض المستنقع · الجناح الرابع',
     rooms: [
@@ -247,7 +246,7 @@ export const CHAPTERS = [
   },
   {
     id: 5, title: 'الفطريات', wing: 'الدفيئة المتعفنة', accent: 0xe8a84a, tint: 0xc89a6a,
-    lessons: [L('مدخل إلى الفطريات', 'toc'), L('تنوع الفطريات وبيئتها', 'ien')],
+    lessons: [L('مدخل إلى الفطريات', 'book'), L('تنوع الفطريات وبيئتها', 'book')],
     creature: { type: 'fungal', name: 'الساكن', hint: 'لا يرى. يسمع خطواتك ويبث أبواغه. تحرك بهدوء.' },
     opening: 'الدفيئة المتعفنة · الجناح الخامس',
     rooms: [
@@ -304,7 +303,7 @@ export const CHAPTERS = [
   },
   {
     id: 6, title: 'مدخل إلى الحيوانات', wing: 'أحواض المحيط', accent: 0xb87aff, tint: 0x9a8ad8,
-    lessons: [L('خصائص الحيوانات', 'struct'), L('مخططات أجسام الحيوانات', 'struct'), L('الإسفنجيات واللاسعات', 'struct')],
+    lessons: [L('خصائص الحيوانات', 'book'), L('مستويات بناء جسم الحيوان', 'book'), L('الإسفنجيات واللاسعات', 'book')],
     creature: { type: 'jelly', name: 'قنديل الأعماق', hint: 'يطفو فوق العوائق، ولادغاته تسبقه. ابقَ بعيداً عن مجساته.' },
     opening: 'أحواض المحيط · الجناح السادس',
     rooms: [
@@ -373,7 +372,7 @@ export const CHAPTERS = [
   },
   {
     id: 7, title: 'الديدان والرخويات', wing: 'أنفاق الصرف', accent: 0xd8786a, tint: 0xb8786a,
-    lessons: [L('الديدان المفلطحة', 'ien'), L('الديدان الإسطوانية والدوارات', 'ien'), L('الرخويات', 'struct'), L('الديدان الحلقية', 'ien')],
+    lessons: [L('الديدان المفلطحة', 'book'), L('الديدان الأسطوانية والدوّارات', 'book'), L('الرخويات', 'book'), L('الديدان الحلقية', 'book')],
     creature: { type: 'worm', name: 'الحلقية', hint: 'تتحرك تحت الأرض وتشعر بالاهتزاز. الوقوف الطويل خطر.' },
     opening: 'أنفاق الصرف · الجناح السابع',
     rooms: [
@@ -454,7 +453,7 @@ export const CHAPTERS = [
   },
   {
     id: 8, title: 'المفصليات', wing: 'قاعات المعرض', accent: 0x5ef0b6, tint: 0xa8c8b8,
-    lessons: [L('خصائص المفصليات', 'ien'), L('تنوع المفصليات', 'struct'), L('الحشرات وأشباهها', 'struct')],
+    lessons: [L('خصائص المفصليات', 'book'), L('تنوع المفصليات', 'book'), L('الحشرات وأشباهها', 'book')],
     creature: { type: 'arthropod', name: 'العيّنة العاشرة', hint: 'المفصلي العملاق. لن تهزمه بالهروب وحده.' },
     opening: 'قاعات المعرض · الجناح الثامن',
     rooms: ARTHROPOD_ROOMS,
@@ -464,7 +463,7 @@ export const CHAPTERS = [
   },
   {
     id: 9, title: 'شوكيات الجلد واللافقاريات الحبلية', wing: 'المرصد البحري', accent: 0x6ab8ff, tint: 0x7aa8d8,
-    lessons: [L('خصائص شوكيات الجلد', 'struct'), L('اللافقاريات الحبلية', 'ien')],
+    lessons: [L('خصائص شوكيات الجلد', 'outside'), L('اللافقاريات الحبلية', 'outside')],
     creature: { type: 'starfish', name: 'النجمة', hint: 'تتدحرج على أذرعها بسرعة في الخط المستقيم، وتبطئ في المنعطفات.' },
     opening: 'المرصد البحري · الجناح التاسع',
     rooms: [

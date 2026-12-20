@@ -1,27 +1,72 @@
-// Biology 1 (first secondary, Saudi curriculum): the map from the textbook to the museum.
+// Biology 1 (first secondary, Saudi curriculum, "نظام المسارات - السنة الأولى المشتركة"): the map from the
+// official textbook to the game.
 //
-// SOURCE RULE: nothing here may be invented. Chapter and lesson titles below were taken from a public table
-// of contents of the textbook (see SOURCE); lesson titles for chapters 6-8 were not listed there and are
-// left empty. Concepts, definitions, page numbers and quiz questions for chapters 1-7 are added ONLY from
-// the official textbook PDF (منصة عين). Until then those wings stay sealed in the game. Chapter 8 (the
-// arthropods) is the playable content of the corridors (content.js ROOMS).
+// SOURCE: the official textbook PDF supplied by the project owner: «الأحياء 1»، وزارة التعليم، طبعة
+// 1447هـ / 2025م، 277 pages, 8 chapters. Chapter and lesson titles and page numbers are copied from its table
+// of contents (pp. 5-6). `vocab` is the «المفردات الجديدة» list printed in the sidebar of each lesson's first
+// page (read from the page images; items marked with `?` were hard to read and must be re-checked).
+// Nothing here may be invented: a lesson without a verified list has `vocab: []`.
 export const SOURCE = {
-  toc: 'https://mhtwyat.com/?p=526884',          // public table of contents (checked 2026-12-20)
-  official: 'https://ien.edu.sa',                // official textbook (login required); not yet provided
-  verified: false,                               // true once checked page by page against the official PDF
+  edition: 'طبعة 1447هـ / 2025م',
+  book: 'الأحياء 1 - التعليم الثانوي نظام المسارات - السنة الأولى المشتركة',
+  pages: 277,
+  official: 'https://ien.edu.sa',
+  tocVerified: true,       // titles + page numbers checked against the book's table of contents
+  verified: false,         // true once every statement in the rooms is checked against the lesson pages
 };
 
-// chapter -> lessons -> the museum place. wing: index of the atrium wing door (0..5), or 'corridors'.
+const lesson = (n, title, page, vocab = []) => ({ n, title, page, vocab });
+
+// wing: index of the atrium wing door (0..5) that carries the chapter's plaque, or 'corridors'.
+// status: 'playable' (rooms exist in chapters.js) | 'sealed'.
 export const CURRICULUM = [
-  { ch: 1, title: 'دراسة الحياة', lessons: [{ n: '1-1', title: 'مدخل إلى علم الأحياء' }, { n: '2-1', title: 'طبيعة العلم وطرائقه' }], wing: 0, status: 'sealed' },
-  { ch: 2, title: 'تنظيم تنوع الحياة', lessons: [{ n: '1-2', title: 'تاريخ التصنيف' }, { n: '2-2', title: 'التصنيف الحديث' }], wing: 1, status: 'sealed' },
-  { ch: 3, title: 'البكتيريا والفيروسات', lessons: [{ n: '1-3', title: 'البكتيريا' }, { n: '2-3', title: 'الفيروسات والبريونات' }], wing: 2, status: 'sealed' },
-  { ch: 4, title: 'الطلائعيات', lessons: [{ n: '1-4', title: 'مدخل إلى الطلائعيات' }, { n: '2-4', title: 'تنوع الطلائعيات' }], wing: 3, status: 'sealed' },
-  { ch: 5, title: 'الفطريات', lessons: [{ n: '1-5', title: 'مدخل إلى الفطريات' }, { n: '2-5', title: 'تنوع الفطريات وبيئتها' }], wing: 4, status: 'sealed' },
-  { ch: 6, title: 'مدخل إلى الحيوانات', lessons: [], wing: 5, status: 'sealed' },
-  { ch: 7, title: 'الديدان والرخويات', lessons: [], wing: 5, status: 'sealed' },
-  { ch: 8, title: 'المفصليات', lessons: [], wing: 'corridors', status: 'playable' },
+  { ch: 1, title: 'دراسة الحياة', page: 10, wing: 0, status: 'playable', lessons: [
+    lesson('1-1', 'مدخل إلى علم الأحياء', 12, ['علم الأحياء', 'المخلوق الحي', 'التنظيم', 'النمو', 'التكاثر', 'النوع', 'المثير', 'الاستجابة', 'الاتزان الداخلي', 'التكيّف']),
+    lesson('1-2', 'طبيعة العلم وطرائقه', 19, ['العلم الطبيعي', 'النظرية', 'مراجعة الأقران', 'النظام المتري', 'النظام الدولي للوحدات (SI)', 'الطب الشرعي', 'الأخلاق العلمية', 'الطرائق العلمية', 'الملاحظة', 'الاستنتاج', 'الفرضية', 'التجربة', 'المجموعة الضابطة', 'المجموعة التجريبية', 'المتغير المستقل', 'المتغير التابع', 'البيانات']),
+  ] },
+  { ch: 2, title: 'تنظيم تنوع الحياة', page: 36, wing: 1, status: 'playable', lessons: [
+    lesson('2-1', 'تاريخ التصنيف', 38, ['التصنيف', 'علم التصنيف', 'التسمية الثنائية', 'المُصنَّف', 'الجنس', 'الفصيلة', 'الرتبة', 'الطائفة', 'الشعبة - القسم', 'المملكة', 'فوق المملكة']),
+    lesson('2-2', 'التصنيف الحديث', 45, ['البدائيات', 'البكتيريا', 'الطلائعيات', 'الفطريات']),
+  ] },
+  { ch: 3, title: 'الفيروسات والبكتيريا', page: 60, wing: 2, status: 'playable', lessons: [
+    lesson('3-1', 'الفيروسات والبريونات', 62, ['الفيروس', 'محفظة الفيروس', 'دورة التحلل', 'الدورة الاندماجية', 'الفيروس الارتجاعي', 'البريون']),
+    lesson('3-2', 'البكتيريا', 69, ['نظير النواة', 'المحفظة', 'الهُدَيبات?', 'الانقسام الثنائي', 'الاقتران', 'البوغ الداخلي']),
+  ] },
+  { ch: 4, title: 'الطلائعيات', page: 88, wing: 3, status: 'playable', lessons: [
+    lesson('4-1', 'مدخل إلى الطلائعيات', 90, ['الأوليات', 'الميكروسبوريديا']),
+    lesson('4-2', 'تنوع الطلائعيات', 94, ['القشيرة', 'الكيس الخيطي', 'الفجوة المنقبضة', 'القدم الكاذبة', 'المثقبات']),
+  ] },
+  { ch: 5, title: 'الفطريات', page: 120, wing: 4, status: 'playable', lessons: [
+    lesson('5-1', 'مدخل إلى الفطريات', 122, ['الكايتين', 'الخيوط الفطرية', 'الغزل الفطري', 'الجسم الثمري', 'الحاجز', 'المِمَص', 'البوغ', 'حافظة الأبواغ']),
+    lesson('5-2', 'تنوّع الفطريات وبيئتها', 128, ['الساق الهوائية', 'شبه الجذر', 'الخلية المشيجية', 'حامل الكونيديا', 'الكيس الثمري', 'البوغ الكيسي', 'الثمرة الدعامية', 'حامل الأبواغ الدعامي', 'البوغ الدعامي', 'الأشنات', 'المؤشر الحيوي', 'المعالجة الحيوية']),
+  ] },
+  { ch: 6, title: 'مدخل إلى الحيوانات', page: 146, wing: 5, status: 'playable', lessons: [
+    lesson('6-1', 'خصائص الحيوانات', 148, ['اللافقاريات', 'الهيكل الخارجي', 'الفقاريات', 'الهيكل الداخلي', 'الخنثى', 'اللاقحة (الزيجوت)', 'الإخصاب الداخلي', 'الإخصاب الخارجي', 'البلاستيولا', 'الجاسترولا', 'الطبقة الداخلية', 'الطبقة الخارجية', 'الطبقة الوسطى']),
+    lesson('6-2', 'مستويات بناء جسم الحيوان', 154, ['التناظر', 'التناظر الشعاعي', 'التناظر الجانبي', 'أمامي', 'خلفي', 'تميز الرأس', 'ظهري', 'بطني', 'التجويف الجسمي الحقيقي', 'كاذبة التجويف الجسمي?', 'عديمة التجويف الجسمي', 'بدائية الفم', 'ثانوية الفم']),
+    lesson('6-3', 'الإسفنجيات واللاسعات', 162, ['التغذي الترشيحي', 'الحيوانات الجالسة', 'الخلايا اللاسعة', 'الكيس الخيطي اللاسع?', 'التجويف المعوي', 'الشبكة العصبية', 'البوليب', 'الميدوزي']),
+  ] },
+  { ch: 7, title: 'الديدان والرخويات', page: 180, wing: 5, status: 'playable', lessons: [
+    lesson('7-1', 'الديدان المفلطحة', 182, ['البلعوم', 'الخلية اللهبية', 'العقدة العصبية', 'التجديد', 'الرأس?', 'القطعة']),
+    lesson('7-2', 'الديدان الأسطوانية والدوّارات', 187, ['الهيكل الدعامي المائي', 'داء الشعرية']),
+    lesson('7-3', 'الرخويات', 192, ['العباءة', 'الطاحنة', 'الخيشوم', 'جهاز الدوران المفتوح', 'جهاز الدوران المغلق', 'النفريديا', 'السيفون']),
+    lesson('7-4', 'الديدان الحلقية', 200, ['الحوصلة', 'القانصة', 'الهلب', 'السرج']),
+  ] },
+  { ch: 8, title: 'المفصليات', page: 214, wing: 'corridors', status: 'playable', lessons: [
+    lesson('8-1', 'خصائص المفصليات', 216, ['الصدر', 'البطن', 'الرأس - الصدر', 'الزوائد', 'الانسلاخ', 'الفقيم', 'القصبة الهوائية', 'الرئات الكتبية', 'الثغور التنفسية', 'أنابيب ملبيجي', 'الفرمون']),
+    lesson('8-2', 'تنوع المفصليات', 224, ['القدم الكلابية', 'العوامات القدمية?', 'اللواقط الفمية', 'اللوامس القدمية', 'المغازل']),
+    lesson('8-3', 'الحشرات وأشباهها', 229, ['التحول', 'عذراء في شرنقة', 'حورية', 'فئة اجتماعية']),
+  ] },
 ];
+
+// The book's own end-matter (no lessons): kept for the mapping report.
+export const REFERENCES = [
+  { title: 'تصنيف الممالك', page: 245 }, { title: 'مهارات حل المشكلات', page: 250 },
+  { title: 'مهارات الرياضيات في الأحياء', page: 259 }, { title: 'المصطلحات', page: 265 },
+];
+
+// Terminology rule from the book: it says «المخلوقات الحية», not «الكائنات الحية».
+export const TERMS = { organism: 'المخلوق الحي', organisms: 'المخلوقات الحية' };
 
 // Wing names for the six sealed doors of the atrium (plaques), in door order.
 export const WING_NAMES = [0, 1, 2, 3, 4, 5].map((w) => CURRICULUM.filter((c) => c.wing === w).map((c) => c.title).join(' · '));
+export const LESSON_COUNT = CURRICULUM.reduce((n, c) => n + c.lessons.length, 0);

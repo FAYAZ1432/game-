@@ -107,7 +107,7 @@ kbd {
 
 /* ---------- Screens & panels ---------- */
 .screen {
-  position: fixed; inset: 0; display: grid; place-items: center; z-index: 10;
+  position: fixed; inset: 0; display: grid; place-items: center; z-index: 10; overflow-y: auto;
   background: radial-gradient(ellipse at center, rgba(0,0,0,0.55), rgba(0,0,0,0.85));
   backdrop-filter: blur(3px);
 }
@@ -265,7 +265,7 @@ body.cine #room-card, body.cine #quick-bar, body.cine #bottom-hud, body.cine #cr
   animation: ccNoise 0.18s steps(3) infinite; transition: opacity 0.35s; }
 #cctv.live .cc-static { opacity: 0.08; background-color: transparent; }
 @keyframes ccNoise { 0% { background-position: 0 0; } 33% { background-position: -40px 25px; } 66% { background-position: 30px -35px; } 100% { background-position: -10px 10px; } }
-.cc-foot { position: absolute; left: 8px; right: 8px; bottom: 6px; z-index: 4; display: flex; justify-content: space-between; align-items: flex-end;
+#cctv-view .cc-foot { position: absolute; left: 8px; right: 8px; bottom: 6px; z-index: 4; display: flex; justify-content: space-between; align-items: flex-end;
   direction: ltr; font: 700 11px/1 ui-monospace, Menlo, Consolas, monospace; color: rgba(220,255,235,0.85); text-shadow: 0 1px 2px #000; }
 .cc-wave { display: flex; gap: 2px; align-items: flex-end; height: 14px; }
 .cc-wave i { width: 3px; height: 3px; background: #7dffb4; border-radius: 1px; }
@@ -524,6 +524,7 @@ body.crouched #hud::after {
 
 /* Title: entrances, zones, area complete */
 .entrance-pick { margin-top: 18px; }
+#screen-title.picking .controls-grid, #screen-title.picking .title-lead, #screen-title.picking .touch-help { display: none; }
 .entrance-pick h3 { margin: 0 0 10px; }
 .ent-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 @media (max-width: 760px) { .ent-cards { grid-template-columns: 1fr; } }

@@ -14,6 +14,8 @@
 // room keyK, after the exhibits) -> upper floor (hook) -> door locks in order -> door. Clues and items live in
 // sockets of the hidden rooms (near / far cross wall), never upstairs, never behind the lock they open.
 
+import { SaveSlot } from './core/SaveManager.js';
+
 export const GEN_VERSION = 1;
 export const ROOM_COUNT = 10;          // sections 0..9 (0 = atrium), arena after
 export const PLAN_COUNT = 4;           // floor plans in gallery.js (PLANS)
@@ -222,31 +224,42 @@ export function generate(seed) {
 }
 
 // ---------- Run persistence ----------
-const RUN_KEY = 'arthropod-run-v1';
+// Persistence: one SaveManager slot (versioned envelope, checksum, backup copy). The old raw key of earlier
+// builds is imported once. `gen` is the generator version: a plan saved by another generator is not reused.
+const LEGACY_RUN_KEY = 'arthropod-run-v1';
+let runSlot = null;
+const slot = () => (runSlot ||= new SaveSlot('run', {
+  version: 1,
+  defaults: { seed: null, gen: GEN_VERSION, recent: [], progress: {} },
+  legacyKey: LEGACY_RUN_KEY,
+  fromLegacy: (o) => (o && Number.isFinite(o.seed) ? { seed: o.seed >>> 0, gen: o.version, recent: o.recent || [], progress: o.progress || {} } : null),
+  validate: (d) => d && typeof d === 'object' && Array.isArray(d.recent) && d.progress && typeof d.progress === 'object',
+}));
 export function newSeed() {
   const a = new Uint32Array(1);
   (globalThis.crypto || { getRandomValues: (x) => { x[0] = Math.floor(Math.random() * 4294967296); return x; } }).getRandomValues(a);
   return a[0] >>> 0;
 }
-// Current run: ?seed=N forces a seed (testing); otherwise the saved one (same version), else a new seed.
+// Current run: ?seed=N forces a seed (testing); otherwise the saved one (same generator), else a new seed.
 // recent: the last 3 seeds, so a "new game" never repeats a recent layout.
 export function loadRun() {
-  const ls = typeof localStorage !== 'undefined' ? localStorage : null;
-  let saved = null;
-  try { saved = JSON.parse(ls?.getItem(RUN_KEY) || 'null'); } catch (e) { saved = null; }
+  const { data: saved, status } = slot().load();
   const q = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('seed') : null;
+  const sameGen = saved.gen === GEN_VERSION && Number.isFinite(saved.seed);
   let seed, forced = false, migrated = false;
   if (q && /^\d+$/.test(q)) { seed = +q >>> 0; forced = true; }
-  else if (saved && saved.version === GEN_VERSION && Number.isFinite(saved.seed)) seed = saved.seed >>> 0;
-  else { migrated = !!saved; seed = newSeed(); }
-  const run = { seed, forced, migrated, recent: saved?.recent || [], progress: (saved && saved.version === GEN_VERSION && saved.seed === seed && saved.progress) || {} };
+  else if (sameGen) seed = saved.seed >>> 0;
+  else { migrated = saved.seed != null; seed = newSeed(); }
+  const run = { seed, forced, migrated, saveStatus: status, recent: saved.recent || [], progress: (sameGen && saved.seed === seed && saved.progress) || {} };
   run.plan = generate(seed);
   saveRun(run);
   return run;
 }
 export function saveRun(run) {
-  try { localStorage.setItem(RUN_KEY, JSON.stringify({ seed: run.seed, version: GEN_VERSION, recent: run.recent.slice(-3), progress: run.progress })); } catch (e) { /* private mode */ }
+  slot().save({ seed: run.seed, gen: GEN_VERSION, recent: run.recent.slice(-3), progress: run.progress });
 }
+// Wipes the saved run (settings are kept). Used by "reset progress" in the settings.
+export function clearRun() { slot().clear(); }
 // A brand-new layout for the next playthrough (after a win, or "لعبة جديدة").
 export function freshRun(run) {
   let s; do { s = newSeed(); } while (run.recent.includes(s));

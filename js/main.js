@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 import { Gallery, LAYOUT, setRunPlan, setDecayQuality, ENTRANCES } from './gallery.js';
-import { loadRun, freshRun, saveRun, generate } from './runplan.js';
+import { loadRun, freshRun, saveRun, clearRun, generate } from './runplan.js';
 import { CURRICULUM, SOURCE as CURRICULUM_SOURCE } from './curriculum.js';
 import { Puzzles } from './puzzles.js';
 import { ZONES, zoneOf } from './industry.js';
@@ -35,6 +35,7 @@ import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK
 import { shuffle, toAr, clamp } from './util.js';
 import { BRAND, applyBrand } from './brand.js';
 import { Voice, VOICE_TEST_LINE } from './voice.js';
+import { SaveSlot } from './core/SaveManager.js';
 import { TouchControls, isTouchDevice } from './touch.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,10 +48,15 @@ const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 applyBrand();
 
 // ---------- Settings ----------
-const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15, voiceOn: true, vvol: 0.9, subs: true }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
-const saveSettings = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+// Versioned slot (checksum + backup copy): a corrupted or half-written value no longer stops the game at
+// boot; the settings of older builds (raw JSON under STORAGE_KEY) are imported once.
+const SETTINGS_DEFAULTS = { quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15, voiceOn: true, vvol: 0.9, subs: true };
+const settingsSlot = new SaveSlot('settings', { version: 1, defaults: SETTINGS_DEFAULTS, legacyKey: STORAGE_KEY, validate: (d) => d && typeof d === 'object' && !Array.isArray(d) });
+const { data: settings, status: settingsStatus } = settingsSlot.load();
+const saveSettings = () => settingsSlot.save(settings);
 // Phones start on the light preset (changeable in the settings); computers keep high.
-if (isTouchDevice() && !JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}').quality) { settings.quality = 'low'; settings.bright = 1.3; }   // small screens read darker
+if (isTouchDevice() && (settingsStatus === 'empty' || settingsStatus === 'reset')) { settings.quality = 'low'; settings.bright = 1.3; }   // small screens read darker
+if (settingsStatus === 'restored' || settingsStatus === 'reset') console.warn('[save] settings were unreadable:', settingsStatus);
 
 // ---------- Core systems ----------
 const engine = new Engine($('scene'));
@@ -572,14 +578,15 @@ function startAtSection(i) {
   setTimeout(() => { if (S.phase === 'play' && S.room === i && !S.chase) say([corridorLine(i)]); }, 4200);
 }
 // ---------- Title menu: continue, new game (entrance), zones & chapters ----------
-function showEntrances() { $('entrance-pick').classList.remove('hidden'); ui.hide('screen-zones'); ui.show('screen-title'); }
+// The title collapses its controls help while the entrances are shown, so the cards fit on a 720 px screen.
+function showEntrances() { $('entrance-pick').classList.remove('hidden'); $('screen-title').classList.add('picking'); ui.hide('screen-zones'); ui.show('screen-title'); }
 function refreshTitle() {
   const id = RUN.progress.chapter || CAMPAIGN, C = CHAPTER_BY_ID[id] || CHAPTER_BY_ID[CAMPAIGN];
   const P = chProg(C.id), last = P.last || 0;
   const b = $('btn-continue');
   if (b) { b.classList.toggle('hidden', last < 1); b.textContent = last >= 1 ? `متابعة · الفصل ${toAr(C.id)}: ${C.title} · الممر ${toAr(last + 1)}` : 'متابعة'; }
 }
-const SRC_TAG = { ien: 'عنوان رسمي (منصة عين)', toc: 'فهرس الكتاب', struct: 'بنية الفصل (يُطابق لاحقاً)' };
+const SRC_TAG = { book: 'الكتاب الرسمي', outside: 'إثراء من خارج الكتاب' };
 // Chapters screen: every chapter of the book, its wing, creature, lessons (with their source), progress;
 // start a chapter (then pick an entrance) or jump to any of its corridors.
 function openZones(fresh = false) {
@@ -597,7 +604,7 @@ function openZones(fresh = false) {
         <button class="btn primary small cc-start" data-ch="${C.id}">${fresh || !done.size ? 'ابدأ الفصل' : 'من البداية'}</button></div>
       ${fresh ? '' : `<div class="cc-rooms">${rooms}</div>`}</div>`;
   }).join('');
-  $('chapters-list').innerHTML = `<small class="muted">عناوين الفصول والدروس: من خطط دروس منصة عين الرسمية حيث ظهرت، ومن فهرس الكتاب العام. المحتوى العلمي في الغرف قياسي للمرحلة الثانوية و${CURRICULUM_SOURCE.verified ? 'مُطابق' : 'لم يُطابق بعد صفحةً صفحة'} مع نسخة الكتاب الرسمية.</small>`;
+  $('chapters-list').innerHTML = `<small class="muted">عناوين الفصول والدروس من فهرس كتاب الأحياء ١ الرسمي (${CURRICULUM_SOURCE.edition}). ${CURRICULUM_SOURCE.verified ? 'المحتوى العلمي مُطابق مع الكتاب.' : 'مطابقة المحتوى العلمي داخل الغرف مع صفحات الكتاب جارية.'} الفصل ٩ إثراء من خارج الكتاب.</small>`;
   $('zones-list').querySelectorAll('.cc-start').forEach((b) => b.addEventListener('click', () => { audio.init(); audio.click(); pickChapter(+b.dataset.ch); }));
   $('zones-list').querySelectorAll('.room-chip').forEach((b) => b.addEventListener('click', () => { audio.init(); useChapter(+b.dataset.ch); startAtSection(+b.dataset.room); }));
   ui.show('screen-zones');
@@ -2448,6 +2455,20 @@ $('btn-voice-test').addEventListener('click', () => { audio.init(); voice.setMut
 $('vol').addEventListener('input', (e) => { settings.vol = +e.target.value; audio.setVolume(settings.vol); $('vol-val').textContent = Math.round(settings.vol * 100) + '٪'; saveSettings(); });
 $('chk-fps').addEventListener('change', (e) => { settings.fps = e.target.checked; $('fps').classList.toggle('hidden', !settings.fps); saveSettings(); });
 $('chk-shake').addEventListener('change', (e) => { settings.shake = e.target.checked; player.shakeScale = settings.shake ? 1 : 0; saveSettings(); });
+// Reset progress (settings are kept): two presses within 4 s, no browser dialog (it would freeze the game).
+const SAVE_NOTE = { restored: '(استُعيدت نسخة احتياطية سليمة)', reset: '(كانت البيانات تالفة فبدأت من جديد)', legacy: '(نُقلت من إصدار سابق)', migrated: '(حُدّثت إلى الإصدار الحالي)' };
+$('save-status').textContent = SAVE_NOTE[RUN.saveStatus] || '';
+let resetArm = 0;
+$('btn-reset-progress').addEventListener('click', (e) => {
+  const b = e.currentTarget;
+  if (performance.now() - resetArm > 4000) {
+    resetArm = performance.now(); b.textContent = 'اضغط مجدداً للتأكيد';
+    setTimeout(() => { if (performance.now() - resetArm >= 4000) b.textContent = 'مسح التقدم'; }, 4100);
+    return;
+  }
+  clearRun();
+  location.reload();
+});
 $('btn-settings-close').onclick = () => {
   audio.click();
   ui.hide('screen-settings');

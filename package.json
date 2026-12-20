@@ -1,0 +1,16 @@
+{
+  "name": "bio-facility-horror",
+  "private": true,
+  "version": "0.2.0",
+  "description": "First-person educational horror game (Three.js r187, ES modules, no build step).",
+  "type": "module",
+  "scripts": {
+    "serve": "python3 -m http.server 8080",
+    "test": "node --test tests/unit/*.test.mjs",
+    "test:runplan": "node tools/test-runplan.mjs 1000",
+    "test:e2e": "node tests/e2e/smoke.cjs"
+  },
+  "devDependencies": {
+    "three": "0.187.0"
+  }
+}

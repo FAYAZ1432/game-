@@ -32,6 +32,8 @@ import { buildIndustry } from './industry.js';
 import { subSeed, SOCKETS } from './runplan.js';
 import { STORY } from './content.js';
 import { WING_NAMES } from './curriculum.js';
+import { roomsOf, chapterCount, chapter, isCampaign, CHAPTERS } from './chapters.js';
+import { LIFEFORM_KINDS } from './lifeforms.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
@@ -548,9 +550,10 @@ function bannerAtlas() {
 }
 // Bronze plaques (one per row): the sealed wings and the two big signs of the atrium.
 // The six sealed wing doors carry the Biology 1 chapters (curriculum.js); the corridors are the arthropods.
+// The six wing plaques name the other chapters' wings (reached by the freight lift from the hub).
 const PLAQUES = [
-  ...WING_NAMES.map((n) => `جناح ${n} · مغلق`),
-  'القاعة المركزية · متحف الأحياء ١', 'إلى جناح المفصليات: الباب في الطابق العلوي',
+  ...CHAPTERS.filter((c) => !c.campaign).slice(0, 6).map((c) => `الفصل ${toAr(c.id)} · ${c.wing}`),
+  'القاعة المركزية · المنشأة الحيوية', 'إلى الأجنحة: الباب في الطابق العلوي، والمصعد للأجنحة الأخرى',
 ];
 function plaqueAtlas() {
   const PW = 1024, PH = 192;
@@ -933,12 +936,14 @@ const PROPS = {
 class Room {
   constructor(index) {
     this.index = index;
-    this.def = ROOMS[index];
+    this.def = roomsOf()[index];
+    this.chapter = chapter();
     this.z0 = -index * D;
     this.z1 = -(index + 1) * D;
     this.zc = (this.z0 + this.z1) / 2;
     this.first = index === 0;
-    this.last = index === ROOM.COUNT - 1;
+    this.last = index === chapterCount() - 1;
+    this.chapterEnd = this.last && !isCampaign();   // its door leads to the freight lift (end of the chapter)
     this.base = this.first ? 0 : UP;      // level of the near doorway / landing
     this.group = new THREE.Group();
     this.group.name = 'section' + index;
@@ -1031,6 +1036,7 @@ class Room {
     this._zones();
     // ---- content ----
     this._buildDoor();
+    if (this.chapterEnd) this._buildLift();
     this._buildSign();
     this._buildTerminal();
     this._buildHiddenRooms();
@@ -1250,6 +1256,20 @@ class Room {
     }
   }
 
+  // End of a chapter: beyond the last door, a freight lift cab (the way back to the hub).
+  _buildLift() {
+    const a = this.arch, Z = (d) => this.Z(d), y = UP, d0 = D, d1 = D + 4.4, w = 2.2, h = 3.6;
+    const steel = M.metal(0x3a4046, 0.45), floorM = M.metal(0x2a2e32, 0.7), dm = (d0 + d1) / 2;
+    addMesh(a, boxG(w * 2, 0.12, d1 - d0, 2), floorM, 0, y - 0.06, Z(dm), NC);
+    addMesh(a, boxG(w * 2, 0.12, d1 - d0, 2), steel, 0, y + h, Z(dm), NC);
+    for (const s of [-1, 1]) addMesh(a, boxG(0.12, h, d1 - d0, 2), steel, s * w, y + h / 2, Z(dm), NC);
+    addMesh(a, boxG(w * 2, h, 0.12, 2), steel, 0, y + h / 2, Z(d1), NC);
+    for (const s of [-1, 1]) for (let k = 0; k < 4; k++) addMesh(a, boxG(0.05, 0.05, d1 - d0 - 0.2, 1), M.metal(0x8a6a2a, 0.5), s * (w - 0.1), y + 0.5 + k * 0.8, Z(dm), NC);
+    const lampM = this.own(ownGlow(0xffb040, 2.2));
+    addMesh(this.group, boxG(0.6, 0.06, 0.6, 1), lampM, 0, y + h - 0.05, Z(dm), NC);
+    this.colliders.push(this.bx(-w - 0.2, -w + 0.06, d0, d1 + 0.2, { wall: true }), this.bx(w - 0.06, w + 0.2, d0, d1 + 0.2, { wall: true }), this.bx(-w, w, d1 - 0.06, d1 + 0.3, { wall: true }));
+  }
+
   _buildDoor() {
     // Industrial door; its kind comes from the run plan (seeded), else a fixed rotation by section.
     this.doorKind = this.doorKind || DOOR_KINDS[(this.index * 3 + 1) % DOOR_KINDS.length];
@@ -1274,7 +1294,7 @@ class Room {
   // Section title on the stone face of the upper floor, over the key pedestal.
   _buildSign() {
     const tex = textTexture([
-      { text: `الممر ${toAr(this.index + 1)} من ${toAr(ROOM.COUNT)}`, size: 54, color: hex(this.def.accent), weight: 900 },
+      { text: `الممر ${toAr(this.index + 1)} من ${toAr(chapterCount())}`, size: 54, color: hex(this.def.accent), weight: 900 },
       { text: this.def.title, size: 70, weight: 900 },
     ], { w: 1024, h: 256, border: '#b08d57', bg: 'rgba(4,6,8,0.88)' });
     const mat = this.own(new THREE.MeshStandardMaterial({ map: tex, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.6, roughness: 0.6 }));
@@ -2001,7 +2021,8 @@ class Room {
     addMesh(a, boxG(2.6, 0.14, 4.1, 2), tr, 0, 0.07, pz);
     addMesh(a, boxG(2.3, 0.6, 3.8, 2), tr, 0, 0.44, pz);
     addMesh(a, boxG(2.44, 0.07, 3.94, 2), tr, 0, 0.775, pz);
-    const raw = buildSpecimen(STATUES[this.index % STATUES.length], {}, 3.2);
+    const sk = isCampaign() ? STATUES : [...new Set(this.chapter.rooms.flatMap((r) => r.exhibits.map((e) => e.kind)))].filter((k) => !['taxboard', 'flask', 'microscope'].includes(k));
+    const raw = buildSpecimen(sk[this.index % sk.length], {}, 3.2);
     raw.children.filter((m) => m.userData.hair).forEach((m) => { raw.remove(m); m.geometry.dispose(); });
     raw.children.forEach((m) => { m.material = M.bronze(); m.castShadow = true; });
     const fit = new THREE.Box3().setFromObject(raw);
@@ -2478,7 +2499,7 @@ class Room {
   setLayer(ex, layer) {
     if (!ex.dissectable) layer = 0;
     if (layer > 0 && !ex.organs) {
-      ex.organs = buildOrgans(ex.spec.userData.spine, ex.spec.userData.size, ORGAN_GROUP[ex.def.kind] || 'insect');
+      ex.organs = buildOrgans(ex.spec.userData.spine, ex.spec.userData.size, ORGAN_GROUP[ex.def.kind] || (LIFEFORM_KINDS.has(ex.def.kind) ? 'none' : 'insect'));
       ex.organs.position.copy(ex.spec.position);
       ex.spec.parent.add(ex.organs);
     }
@@ -2864,6 +2885,8 @@ export class Gallery {
   ensure(i) {
     if (i < 0) { if (!this.front) { this.front = new Town(true); this.scene.add(this.front.group); } return this.front; }
     if (i > ROOM.COUNT) { if (!this.exterior) { this.exterior = new Town(false); this.scene.add(this.exterior.group); } return this.exterior; }
+    if (i < ROOM.COUNT && i >= chapterCount()) return null;        // past the last room of a short chapter
+    if (i === ROOM.COUNT && !isCampaign()) return null;
     if (!this.rooms.has(i)) { const r = i === ROOM.COUNT ? new Arena() : new Room(i); this.rooms.set(i, r); this.scene.add(r.group); }
     return this.rooms.get(i);
   }
@@ -3019,6 +3042,7 @@ export class Gallery {
     for (const t of [this.front, this.exterior]) if (t && t.contains(x, z)) return t.heightAt(x, z);
     if (z > 0) return 0;
     const i = Math.floor(-z / D);
+    if (i >= chapterCount() && !isCampaign()) return UP;          // the freight lift beyond a chapter's last door
     return i < ROOM.COUNT ? sectionGround(i, x, z) : arenaGround(x, z);
   }
   surfaceAt(x, z) {

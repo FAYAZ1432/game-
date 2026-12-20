@@ -13,6 +13,7 @@ import * as M from './materials.js';
 import { SHOP_SIGNS, textTexture, prng, streetSignTexture } from './textures.js';
 import { V, taperTube, lathe, ridge, bake, disposeTree } from './geo.js';
 import { easeInCubic } from './util.js';
+import { BRAND } from './brand.js';
 
 const { D, DOOR_W, DOOR_H } = ROOM;
 const PI = Math.PI;
@@ -835,7 +836,7 @@ export class Town {
     // Door surround (brass) + the illuminated name board + banners.
     const surround = mergeParts([[new THREE.BoxGeometry(0.22, DOOR_H + 0.3, 0.3), mtx(-DOOR_W / 2 - 0.11, (DOOR_H + 0.3) / 2, 0)], [new THREE.BoxGeometry(0.22, DOOR_H + 0.3, 0.3), mtx(DOOR_W / 2 + 0.11, (DOOR_H + 0.3) / 2, 0)], [new THREE.BoxGeometry(DOOR_W + 0.44, 0.24, 0.3), mtx(0, DOOR_H + 0.18, 0)]]);
     add(surround, M.brass(), 0, 0, -depth - 0.15);
-    const tex = textTexture([{ text: 'معرض المفصليات', size: 120, weight: 900, color: '#f2ead6' }, { text: 'متحف التاريخ الطبيعي', size: 52, weight: 700, color: '#c9a45a' }], { w: 1280, h: 320, bg: 'rgba(0,0,0,0)', border: null });
+    const tex = textTexture([{ text: BRAND.sign, size: 120, weight: 900, color: '#f2ead6' }, { text: BRAND.signSub, size: 52, weight: 700, color: '#c9a45a' }], { w: 1280, h: 320, bg: 'rgba(0,0,0,0)', border: null });
     const sm = this.own(new THREE.MeshStandardMaterial({ map: tex, transparent: true, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.55, roughness: 0.5 }));
     sm.userData.ownTexture = tex;
     const sign = add(new THREE.PlaneGeometry(10, 2.5), sm, 0, fh - 1.45, -depth - 0.52, { cast: false });

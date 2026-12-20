@@ -2,7 +2,8 @@
 // (boss bar, health, abilities, vibration ring), the modern phone (discoveries with their Biology 1
 // properties, messages from the teacher, abilities only during the final fight), the PC database
 // window, dissection panel, quiz panel and menus. DOM writes are quantised so nothing churns per frame.
-import { ROOMS, POWERS_INFO, POWER_ORDER, groupFacts, TEACHER } from './content.js';
+import { POWERS_INFO, POWER_ORDER, groupFacts, TEACHER } from './content.js';
+import { roomsOf, chapterCount, chapter, isCampaign } from './chapters.js';
 import { ROOM } from './config.js';
 import { toAr, shuffle, clamp } from './util.js';
 
@@ -17,9 +18,8 @@ export class UI {
     this.modal = null; // 'info' | 'quiz' | 'pc' | 'phone' | 'settings' | 'pause' | 'dead' | 'win' | 'title'
     this.phoneOpen = false;
     this._toastT = 0;
-    this.allExhibits = ROOMS.flatMap((r, ri) => r.exhibits.map((e) => ({ ...e, room: ri })));
-    this.byId = new Map(this.allExhibits.map((e) => [e.id, e]));
     this.discovered = new Set();
+    this.setChapter();
     this.order = [];          // discovery order (newest last)
     this.msgs = []; this.unread = 0;
     this.tab = 'found';
@@ -32,6 +32,13 @@ export class UI {
     $('phone-clock').textContent = clock();
   }
 
+  // The exhibits catalogue (phone, PCs) follows the chapter being played.
+  setChapter() {
+    this.allExhibits = roomsOf().flatMap((r, ri) => r.exhibits.map((e) => ({ ...e, room: ri })));
+    this.byId = new Map(this.allExhibits.map((e) => [e.id, e]));
+    this.discovered.clear(); this.order = [];
+  }
+
   show(id) { $(id).classList.remove('hidden'); }
   hide(id) { $(id).classList.add('hidden'); }
 
@@ -39,8 +46,9 @@ export class UI {
   setRoom(i) {
     let num, title;
     if (i < 0) { num = 'أمام المعرض'; title = 'المطاردة الافتتاحية'; }
-    else if (i === 0) { num = `القاعة المركزية · ${toAr(1)} / ${toAr(ROOM.COUNT)}`; title = ROOMS[0].title; }
-    else if (i < ROOM.COUNT) { num = `الممر ${toAr(i + 1)} / ${toAr(ROOM.COUNT)}`; title = ROOMS[i].title; }
+    else if (i === 0) { num = `${isCampaign() ? 'القاعة المركزية' : chapter().wing} · ${toAr(1)} / ${toAr(chapterCount())}`; title = roomsOf()[0].title; }
+    else if (i < chapterCount()) { num = `الفصل ${toAr(chapter().id)} · الممر ${toAr(i + 1)} / ${toAr(chapterCount())}`; title = roomsOf()[i].title; }
+    else if (i < ROOM.COUNT) { num = chapter().wing; title = 'مصعد الشحن'; }
     else if (i === ROOM.COUNT) { num = 'القاعة الكبرى'; title = 'المواجهة الأخيرة'; }
     else { num = 'خارج المعرض'; title = 'النجاة'; }
     $('room-num').textContent = num;

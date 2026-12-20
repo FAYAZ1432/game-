@@ -10,12 +10,14 @@
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 import { Gallery, LAYOUT, setRunPlan, setDecayQuality, ENTRANCES } from './gallery.js';
-import { loadRun, freshRun, saveRun } from './runplan.js';
+import { loadRun, freshRun, saveRun, generate } from './runplan.js';
 import { CURRICULUM, SOURCE as CURRICULUM_SOURCE } from './curriculum.js';
 import { Puzzles } from './puzzles.js';
 import { ZONES, zoneOf } from './industry.js';
 import { Atmos } from './atmos.js';
 import { Monster } from './monster.js';
+import { Creature, creatureFor } from './creatures.js';
+import { CHAPTERS, CHAPTER_BY_ID, chapter, chapterId, setChapter, roomsOf, chapterCount, isCampaign, CAMPAIGN } from './chapters.js';
 import { Player } from './player.js';
 import { Input } from './input.js';
 import { Audio } from './audio.js';
@@ -31,6 +33,7 @@ import * as M from './materials.js';
 import { ROOMS, POWER_ORDER, ABILITY_BY_EXHIBIT, ORGAN_GROUP, ORGAN_TEXT, STORY, TEACHER, groupFacts } from './content.js';
 import { ROOM, ARENA, MONSTER, PLAYER, QUIZ, STORAGE_KEY, APPROACH, POWERS, HOOK, KNIFE, FIGHT, STEALTH } from './config.js';
 import { shuffle, toAr, clamp } from './util.js';
+import { BRAND, applyBrand } from './brand.js';
 
 const $ = (id) => document.getElementById(id);
 if (/[?&]voicetest\b/.test(location.search)) location.replace('./voicetest.html');
@@ -38,6 +41,8 @@ const DEBUG = new URLSearchParams(location.search).has('debug');
 const { MW, UP, COUNT } = ROOM;
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+applyBrand();
 
 // ---------- Settings ----------
 const settings = Object.assign({ quality: 'high', sens: 1, vol: 0.8, fps: false, shake: true, muted: false, bright: 1.15 }, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
@@ -59,7 +64,9 @@ const RUN = loadRun();
 setRunPlan(RUN.plan);
 if (DEBUG) console.info('[run] seed', RUN.seed, RUN.plan.fallback ? '(fallback plan)' : `(tries ${RUN.plan.tries})`);
 const gallery = new Gallery(engine);
-const monster = new Monster(engine.scene);
+const arthro = new Monster(engine.scene);           // chapter 8 (the original campaign)
+let monster = arthro;                               // the creature of the chapter being played
+Creature.camera = engine.camera;                    // the observer freezes while this camera looks at it
 const player = new Player(engine.camera, input, audio);
 const vm = new ViewModel();                       // first-person hands: dissection knife + hook launcher
 engine.setOverlay(vm.scene, vm.camera);
@@ -423,12 +430,12 @@ function startGame(entrance = S.entrance || 'front') {
   document.activeElement?.blur?.();   // Space must never press the focused start button again
   audio.init();
   audio.setMuted(settings.muted);
-  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones'].forEach((id) => ui.hide(id));
+  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones', 'screen-chapter-done'].forEach((id) => ui.hide(id));
   ui.modal = null;
   resetWorld();
   S.sideEntry = null;
   S.entrance = entrance;
-  RUN.progress.entrance = entrance; saveRun(RUN);
+  chProg().entrance = entrance; RUN.progress.entrance = entrance; saveRun(RUN);
   if (entrance === 'front') startApproach();
   else startSide(ENTRANCES[entrance].s);
   S.phase = 'play';
@@ -475,25 +482,47 @@ function updateSideEntry() {
 }
 let timerDt = 0;
 // Progress of this run (saved with its seed): finished corridors, the last one reached, earned abilities.
+// Per-chapter progress: RUN.progress.ch[id] = { done, last, complete, entrance, powers, abilities }.
+function chProg(id = chapterId()) {
+  const R = RUN.progress;
+  R.ch = R.ch || {};
+  if (!R.ch[CAMPAIGN] && (R.done || R.last)) R.ch[CAMPAIGN] = { done: R.done || [], last: R.last || 0, powers: R.powers, abilities: R.abilities, entrance: R.entrance };
+  return (R.ch[id] = R.ch[id] || {});
+}
+// Each chapter has its own seeded layout of doors / locks / clues, derived from the run seed.
+function planFor(id) { return id === CAMPAIGN ? RUN.plan : generate((RUN.seed + id * 2654435761) >>> 0); }
+function useChapter(id) {
+  const prev = monster;
+  setChapter(id);
+  setRunPlan(planFor(id));
+  RUN.progress.chapter = id; saveRun(RUN);
+  ui.setChapter();
+  const C = chapter();
+  monster = C.campaign ? arthro : (creatureFor(C.creature.type, engine.scene) || arthro);
+  if (prev !== monster) prev.hide();
+  monster.groundAt = groundAt;
+  gallery.disposeAll({ keepFront: true });
+  return C;
+}
 function saveProgress(extra = {}) {
-  const P = RUN.progress;
+  const P = chProg();
   Object.assign(P, extra);
   P.powers = { ...S.powers };
   P.abilities = S.abilities.map((a) => a.id);
   saveRun(RUN);
 }
 function markDone(i) {
-  const P = RUN.progress;
+  const P = chProg();
   P.done = [...new Set([...(P.done || []), i])];
-  P.last = Math.max(P.last || 0, Math.min(i + 1, COUNT - 1));
+  P.last = Math.max(P.last || 0, Math.min(i + 1, chapterCount() - 1));
   saveProgress();
   refreshTitle();
 }
 function restoreAbilities() {
-  const P = RUN.progress;
+  const P = chProg();
   if (P.powers) Object.assign(S.powers, P.powers);
   if (P.abilities) {
-    const all = ROOMS.flatMap((room) => room.exhibits);
+    const all = roomsOf().flatMap((room) => room.exhibits);
     for (const id of P.abilities) { const def = all.find((e) => e.id === id); const ab = def && ABILITY_BY_EXHIBIT[id]; if (ab && !S.abilities.some((a) => a.id === id)) S.abilities.push({ ...ab, id, from: def.name }); }
   }
 }
@@ -503,7 +532,7 @@ function startAtSection(i) {
   if (i <= 0) { showEntrances(); return; }
   document.activeElement?.blur?.();
   audio.init(); audio.setMuted(settings.muted);
-  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones'].forEach((id) => ui.hide(id));
+  ['screen-title', 'screen-pause', 'screen-dead', 'screen-win', 'screen-settings', 'screen-pc', 'screen-zones', 'screen-chapter-done'].forEach((id) => ui.hide(id));
   ui.modal = null;
   resetWorld();
   S.sideEntry = null;
@@ -528,7 +557,7 @@ function startAtSection(i) {
   player.enabled = true;
   input.lock();
   engine.prewarm(r.group);
-  saveProgress({ last: Math.max(RUN.progress.last || 0, i) });
+  saveProgress({ last: Math.max(chProg().last || 0, i) });
   setTimeout(() => { if (S.room >= 0) gallery.disposeFront(); }, 1200);
   setTimeout(() => { if (S.phase === 'play' && S.room === i) zoneIntro(i); }, 600);
   setTimeout(() => { if (S.phase === 'play' && S.room === i && !S.chase) say([corridorLine(i)]); }, 4200);
@@ -536,25 +565,76 @@ function startAtSection(i) {
 // ---------- Title menu: continue, new game (entrance), zones & chapters ----------
 function showEntrances() { $('entrance-pick').classList.remove('hidden'); ui.hide('screen-zones'); ui.show('screen-title'); }
 function refreshTitle() {
-  const P = RUN.progress, last = P.last || 0;
+  const id = RUN.progress.chapter || CAMPAIGN, C = CHAPTER_BY_ID[id] || CHAPTER_BY_ID[CAMPAIGN];
+  const P = chProg(C.id), last = P.last || 0;
   const b = $('btn-continue');
-  if (b) { b.classList.toggle('hidden', last < 1); b.textContent = last >= 1 ? `متابعة · ${ZONES[zoneOf(last)].name} · الممر ${toAr(last + 1)}` : 'متابعة'; }
+  if (b) { b.classList.toggle('hidden', last < 1); b.textContent = last >= 1 ? `متابعة · الفصل ${toAr(C.id)}: ${C.title} · الممر ${toAr(last + 1)}` : 'متابعة'; }
 }
-function openZones() {
-  const P = RUN.progress, done = new Set(P.done || []);
-  $('zones-list').innerHTML = ROOMS.map((room, i) => `<button class="zone-card ${done.has(i) ? 'done' : ''}" data-room="${i}">
-      <small>${i === 0 ? 'القاعة المركزية' : `${ZONES[zoneOf(i)].name} · الممر ${toAr(i + 1)}`}</small>
-      <b>${room.title}</b>
-      <span class="st">${done.has(i) ? '✔ مكتملة' : i === (P.last || 0) ? '▶ آخر منطقة وصلتها' : 'غير مكتملة'}</span></button>`).join('');
-  $('chapters-list').innerHTML = CURRICULUM.map((c) => `<div class="chapter-row ${c.status}"><span>الفصل ${toAr(c.ch)}: ${c.title}${c.lessons.length ? ` · ${c.lessons.map((l) => l.title).join('، ')}` : ''}</span><span class="tag">${c.status === 'playable' ? 'قابل للعب: ممرات المنشأة' : 'جناح مغلق: بانتظار نسخة الكتاب الرسمية'}</span></div>`).join('')
-    + `<small class="muted">مصدر عناوين الفصول: فهرس عام للكتاب (${CURRICULUM_SOURCE.verified ? 'مُتحقق منه' : 'لم يُطابق بعد مع النسخة الرسمية'}).</small>`;
-  $('zones-list').querySelectorAll('.zone-card').forEach((b) => b.addEventListener('click', () => { audio.init(); startAtSection(+b.dataset.room); }));
+const SRC_TAG = { ien: 'عنوان رسمي (منصة عين)', toc: 'فهرس الكتاب', struct: 'بنية الفصل (يُطابق لاحقاً)' };
+// Chapters screen: every chapter of the book, its wing, creature, lessons (with their source), progress;
+// start a chapter (then pick an entrance) or jump to any of its corridors.
+function openZones(fresh = false) {
+  S.pickFresh = fresh;
+  $('zones-title').textContent = fresh ? 'لعبة جديدة · اختر الفصل' : 'الفصول';
+  $('zones-list').innerHTML = CHAPTERS.map((C) => {
+    const P = chProg(C.id), done = new Set(P.done || []), n = C.rooms.length;
+    const pct = Math.round(Math.min(n, done.size) / n * 100);
+    const rooms = C.rooms.map((r, i) => `<button class="room-chip ${done.has(i) ? 'done' : ''}" data-ch="${C.id}" data-room="${i}" title="${r.title}">${toAr(i + 1)}</button>`).join('');
+    return `<div class="chapter-card ${P.complete ? 'complete' : ''}" style="--acc:#${C.accent.toString(16).padStart(6, '0')}">
+      <div class="cc-head"><small>الفصل ${toAr(C.id)} · ${C.wing}</small><b>${C.title}</b><span class="cc-creature">المخلوق: ${C.creature.name}</span></div>
+      <ul class="cc-lessons">${C.lessons.map((l) => `<li>${l.title}<i>${SRC_TAG[l.src] || ''}</i></li>`).join('')}</ul>
+      <div class="cc-prog"><span style="width:${pct}%"></span></div>
+      <div class="cc-foot"><span>${P.complete ? '✔ مكتمل' : done.size ? `${toAr(done.size)} من ${toAr(n)} ممرات` : 'لم يبدأ'}</span>
+        <button class="btn primary small cc-start" data-ch="${C.id}">${fresh || !done.size ? 'ابدأ الفصل' : 'من البداية'}</button></div>
+      ${fresh ? '' : `<div class="cc-rooms">${rooms}</div>`}</div>`;
+  }).join('');
+  $('chapters-list').innerHTML = `<small class="muted">عناوين الفصول والدروس: من خطط دروس منصة عين الرسمية حيث ظهرت، ومن فهرس الكتاب العام. المحتوى العلمي في الغرف قياسي للمرحلة الثانوية و${CURRICULUM_SOURCE.verified ? 'مُطابق' : 'لم يُطابق بعد صفحةً صفحة'} مع نسخة الكتاب الرسمية.</small>`;
+  $('zones-list').querySelectorAll('.cc-start').forEach((b) => b.addEventListener('click', () => { audio.init(); audio.click(); pickChapter(+b.dataset.ch); }));
+  $('zones-list').querySelectorAll('.room-chip').forEach((b) => b.addEventListener('click', () => { audio.init(); useChapter(+b.dataset.ch); startAtSection(+b.dataset.room); }));
   ui.show('screen-zones');
+}
+// A chapter chosen to start from its beginning: fresh layout for it (other chapters keep their progress).
+function pickChapter(id) {
+  const keep = RUN.progress;
+  if (S.pickFresh || (chProg(id).done || []).length) { freshRun(RUN); RUN.progress = keep; RUN.progress.ch = RUN.progress.ch || {}; RUN.progress.ch[id] = {}; saveRun(RUN); }
+  useChapter(id);
+  refreshTitle();
+  showEntrances();
+}
+// End of a chapter (not the campaign): the freight lift takes you back up; its story file is unlocked.
+function chapterComplete() {
+  const C = chapter(), P = chProg();
+  P.complete = true; saveProgress();
+  S.phase = 'chapter';
+  player.enabled = false;
+  input.unlock();
+  monster.hide();
+  stopTalk();
+  audio.alarmStop(); audio.setTension(0); audio.setProximity(0); ui.chase(false); ui.tension(0);
+  audio.machineStart?.();
+  ui.letterbox(true);
+  ui.caption(`${C.wing} · مصعد الشحن`);
+  ui.fade(1, 1.6);
+  setTimeout(() => {
+    ui.letterbox(false); ui.caption(null);
+    const nextC = CHAPTERS.find((c) => c.id > C.id && !chProg(c.id).complete) || CHAPTERS.find((c) => !chProg(c.id).complete);
+    $('chapter-done-num').textContent = `اكتمل الفصل ${toAr(C.id)}`;
+    $('chapter-done-title').textContent = C.title;
+    $('chapter-done-file').textContent = C.outro;
+    const secs = Math.round((performance.now() - S.stats.start) / 1000);
+    $('chapter-done-stats').textContent = `الوقت ${toAr(Math.floor(secs / 60))}:${toAr(String(secs % 60).padStart(2, '0'))} · الأسئلة ${toAr(S.stats.answered)} · المكتشفات ${toAr(ui.discovered.size)} من ${toAr(ui.allExhibits.length)} · نجوتَ من «${C.creature.name}»`;
+    const nb = $('btn-chapter-next');
+    nb.classList.toggle('hidden', !nextC);
+    if (nextC) { nb.textContent = `الفصل ${toAr(nextC.id)}: ${nextC.title}`; nb.onclick = () => { ui.hide('screen-chapter-done'); pickChapter(nextC.id); }; }
+    ui.show('screen-chapter-done'); ui.modal = 'win';
+    S.phase = 'win';
+    refreshTitle();
+  }, 1900);
 }
 // Area complete: a card over the HUD when a corridor's door is passed.
 function areaDone(i) {
   const el = $('area-done');
-  $('area-done-title').textContent = ROOMS[i].title;
+  $('area-done-title').textContent = roomsOf()[i].title;
   const r = gallery.room(i);
   $('area-done-sub').textContent = `${ZONES[zoneOf(i)].name} · ${r?.locks?.length ? `${toAr(r.locks.length)} آلية + أسئلة الباب` : 'أسئلة الباب'}`;
   el.classList.add('hidden'); void el.offsetWidth; el.classList.remove('hidden');
@@ -588,7 +668,12 @@ function enterGallery() {
 }
 
 // ---------- Professor Youssef over the CCTV ----------
-function startIntro() { talk(STORY.intro, { via: 'cctv', onDone: endIntro }); }
+function startIntro() {
+  const lines = STORY.intro.slice();
+  const C = chapter();
+  if (!isCampaign()) lines.splice(2, 3, ...C.intro, `في هذا الجناح «${C.creature.name}». ${C.creature.hint}`);
+  talk(lines, { via: 'cctv', onDone: endIntro });
+}
 function giveTools() {
   if (S.hasTools) return;
   S.hasTools = true;
@@ -617,7 +702,7 @@ function startEntryCine() {
   const r = gallery.room(0); if (!r || S.intro) return;
   const Z = (d) => r.Z(d), C = r.L.CROSS_D, MZ = LAYOUT.MZ, ST = LAYOUT.ST, A = LAYOUT.ANCHOR;
   const shots = [
-    { dur: 3.4, cap: 'معرض المفصليات · منتصف الليل', p0: V3(0, 1.65, Z(1.4)), p1: V3(0, 2.5, Z(ST + 2.2)), l0: V3(0, 1.8, Z(14)), l1: V3(0, 3.0, Z(C)), f0: 60, f1: 54 },
+    { dur: 3.4, cap: `${BRAND.title} · منتصف الليل`, p0: V3(0, 1.65, Z(1.4)), p1: V3(0, 2.5, Z(ST + 2.2)), l0: V3(0, 1.8, Z(14)), l1: V3(0, 3.0, Z(C)), f0: 60, f1: 54 },
     { dur: 4.2, cap: 'القاعة المركزية', p0: V3(-2.4, 1.8, Z(C - 6.5)), p1: V3(1.6, 8.6, Z(C - 3.2)), l0: V3(0, 2.0, Z(C)), l1: V3(0, 11.2, Z(C + 1.5)), f0: 52, f1: 62 },
     { dur: 3.6, cap: 'الأروقة الجانبية… حيث تختبئ الغرف', p0: V3(-5.5, 1.55, Z(C + 3.4)), p1: V3(-5.5, 1.7, Z(MZ - 4.6)), l0: V3(-5.4, 1.45, Z(C + 10)), l1: V3(-5.6, 1.5, Z(MZ + 2)), f0: 56, f1: 52,
       tick: (t) => { gallery.flicker = t > 2.3 && t < 3.0 ? 0.55 : 0; } },
@@ -716,8 +801,9 @@ function afterEntryCine() {
   setTimeout(() => { if (live() && !S.chase) startIntro(); }, 2300);
 }
 function corridorLine(i) {
-  const L = STORY.corridor, line = i === COUNT - 1 ? L[L.length - 1] : L[(i - 1) % (L.length - 1)];
-  return line.replace('{t}', ROOMS[i].title);
+  const L = STORY.corridor, last = i === chapterCount() - 1;
+  const line = last ? (isCampaign() ? L[L.length - 1] : 'الممر الأخير في هذا الجناح: {t}. بعد بابه مصعد الشحن… ولن يتركك المخلوق تصل إليه بسهولة.') : L[(i - 1) % (L.length - 1)];
+  return line.replace('{t}', roomsOf()[i].title);
 }
 
 // ---------- Dissection ----------
@@ -1068,7 +1154,7 @@ function openQuiz(r) {
   audio.click();
   input.unlock();
   const qs = r.last
-    ? shuffle(ROOMS.flatMap((room) => room.questions)).slice(0, QUIZ.FINAL)
+    ? shuffle(roomsOf().flatMap((room) => room.questions)).slice(0, QUIZ.FINAL)
     : shuffle(r.def.questions).slice(0, QUIZ.PER_ROOM);
   ui.openQuiz(r.last ? 'المراجعة الشاملة' : r.def.title, qs, {
     stats: S.stats,
@@ -1350,7 +1436,8 @@ function smashFx() {
 // Through the open door into the next corridor's landing.
 function enterNext() {
   const prevIdx = S.room, prev = curRoom();
-  if (prevIdx === COUNT - 1) { markDone(prevIdx); enterArena(); return; }
+  if (prevIdx === COUNT - 1 && isCampaign()) { markDone(prevIdx); enterArena(); return; }
+  if (prevIdx === chapterCount() - 1 && !isCampaign()) { markDone(prevIdx); chapterComplete(); return; }
   S.room++;
   const idx0 = S.room;
   markDone(prevIdx);
@@ -1905,7 +1992,7 @@ function retry() {
 }
 function win() {
   S.phase = 'win';
-  freshRun(RUN); setRunPlan(RUN.plan);       // the next playthrough gets a new layout
+  { const keep = RUN.progress; freshRun(RUN); RUN.progress = keep; chProg(CAMPAIGN).complete = true; chProg(CAMPAIGN).done = []; chProg(CAMPAIGN).last = 0; saveRun(RUN); setRunPlan(planFor(chapterId())); }   // next playthrough: new layout, other chapters kept
   player.enabled = false;
   input.unlock();
   ui.letterbox(false);
@@ -2124,7 +2211,15 @@ function updateDread(dt) {
   if (S.flickT > 0) { S.flickT -= dt; gallery.flicker = S.flickT > 0 ? 0.55 : 0; }
 }
 
+// Chapter creatures: their own cues (the phage injecting, the worm erupting from the floor).
+function creatureEvent(ev) {
+  const h = monster.headPos;
+  if (ev === 'erupt') { audio.roar(0.45); audio.collapse(false); fx.rockfall(h.x, h.z, 2.2, 1.6, 22, { y: 0.4, big: 0.3 }); player.addTrauma(0.35); }
+  else if (ev === 'inject') audio.critter('whine');
+}
 function updatePlay(dt, t) {
+  monster.noise = player.noise;
+  if (monster !== arthro && monster.events.length) for (const ev of monster.events.splice(0)) creatureEvent(ev);
   S.slashCD = Math.max(0, S.slashCD - dt);
   S.parryCD = Math.max(0, S.parryCD - dt);
   S.tipCD = Math.max(0, S.tipCD - dt);
@@ -2340,13 +2435,15 @@ $('btn-settings-close').onclick = () => {
   else if (S.phase === 'play') input.lock();
 };
 // Title menu. New game: a fresh seeded layout and progress (if there was any), then pick an entrance.
-$('btn-start').onclick = () => {
-  if (S.phase !== 'title' && S.phase !== 'win') return;
-  if ((RUN.progress.done || []).length || RUN.progress.last) { freshRun(RUN); setRunPlan(RUN.plan); refreshTitle(); }
-  showEntrances();
-};
+$('btn-start').onclick = () => { if (S.phase === 'title' || S.phase === 'win') openZones(true); };
+$('btn-chapter-menu').onclick = () => { ui.hide('screen-chapter-done'); ui.modal = 'title'; S.phase = 'title'; ui.hide('hud'); ui.fade(0, 0.6); ui.show('screen-title'); refreshTitle(); };
 document.querySelectorAll('.ent-card').forEach((b) => b.addEventListener('click', () => { if (S.phase === 'title' || S.phase === 'win') startGame(b.dataset.ent); }));
-$('btn-continue').onclick = () => { if (S.phase === 'title' || S.phase === 'win') startAtSection(RUN.progress.last || 0); };
+$('btn-continue').onclick = () => {
+  if (S.phase !== 'title' && S.phase !== 'win') return;
+  const id = RUN.progress.chapter || CAMPAIGN;
+  useChapter(id);
+  startAtSection(chProg(id).last || 0);
+};
 $('btn-zones').onclick = () => { if (S.phase === 'title' || S.phase === 'win') openZones(); };
 $('btn-zones-close').onclick = () => ui.hide('screen-zones');
 refreshTitle();
@@ -2357,14 +2454,14 @@ $('btn-pause-mute').onclick = toggleMute;
 $('btn-pause-settings').onclick = () => openSettings('screen-pause');
 $('btn-resume').onclick = () => { ui.hide('screen-pause'); ui.modal = null; input.lock(); };
 // A restart from the pause menu is a new playthrough: a new seeded layout (a death retry keeps the layout).
-$('btn-restart').onclick = () => { freshRun(RUN); setRunPlan(RUN.plan); startGame(); };
+$('btn-restart').onclick = () => { pickChapter(chapterId()); };
 $('btn-retry').onclick = retry;
 $('btn-again').onclick = () => startGame();
 
 if (DEBUG) {
   Object.assign(window, {
     __game: {
-      engine, gallery, monster, player, teacher, vm, grapple, S, ui, fx, audio, LAYOUT, feed, pip,
+      engine, gallery, get monster() { return monster; }, player, useChapter, chapterComplete, chProg, pickChapter, spawnMonster, teacher, vm, grapple, S, ui, fx, audio, LAYOUT, feed, pip,
       solveRoom, startGame, enterNext, enterGallery, enterArena, startFight, startDeathScene, startOutro, curRoom,
       startSacrifice, stopTalk, say, hint, needRoom, irOn, irOff, openSecret, irCam,
       grantAbility, setXray, revealKey, takeKey, giveTools, openPC, interactWith: (o) => { hover = o; interact(); },

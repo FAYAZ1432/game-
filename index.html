@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>معرض المفصليات: الهروب الأخير</title>
-  <meta name="description" content="لعبة استكشاف وتعليم ثلاثية الأبعاد لفصل المفصليات - أحياء 1">
+  <title>المنشأة الحيوية: الأجنحة المحظورة</title>
+  <meta name="description" content="لعبة رعب تعليمية ثلاثية الأبعاد بنظام الفصول تغطي كتاب الأحياء ١">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%A6%82%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -124,9 +124,10 @@
   <!-- Title screen -->
   <section id="screen-title" class="screen">
     <div class="title-wrap">
-      <div class="title-kicker">أحياء ١ · منشأة المعرض الحيوي</div>
-      <h1>معرض المفصليات<span>الهروب الأخير</span></h1>
-      <p class="title-lead">مفصليٌّ عملاق يطاردك إلى بوابة المعرض. في الداخل ينتظرك أستاذ عجوز بسكين تشريح وخطاف تسلّق، وعشرة ممرات لا تُفتح أبوابها إلا بالفهم… ثم القاعة الكبرى.</p>
+      <div class="title-kicker" id="brand-kicker">أحياء ١ · رعب تعليمي ثلاثي الأبعاد</div>
+      <h1 id="brand-title">المنشأة الحيوية<span>الأجنحة المحظورة</span></h1>
+      <small id="brand-working" class="brand-working">اسم مؤقت</small>
+      <p class="title-lead" id="brand-lead"></p>
       <div class="controls-grid">
         <div><span dir="ltr"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>الحركة</span></div>
         <div><kbd>Shift</kbd><span>الركض (طاقة محدودة)</span></div>
@@ -143,7 +144,7 @@
       <div class="title-actions">
         <button id="btn-continue" class="btn primary hidden">متابعة</button>
         <button id="btn-start" class="btn primary">لعبة جديدة</button>
-        <button id="btn-zones" class="btn ghost">المناطق والفصول</button>
+        <button id="btn-zones" class="btn ghost">الفصول</button>
         <button id="btn-title-settings" class="btn ghost">الإعدادات</button>
       </div>
       <div id="entrance-pick" class="entrance-pick hidden">
@@ -162,12 +163,22 @@
   <!-- Zones & chapters: start any corridor, see progress and the curriculum map -->
   <section id="screen-zones" class="screen hidden">
     <div class="panel zones">
-      <h2>المناطق والفصول</h2>
-      <p class="muted">ابدأ من أي منطقة. يُحفظ تقدّم كل منطقة تلقائياً.</p>
-      <div id="zones-list" class="zones-list"></div>
-      <h3>خريطة كتاب الأحياء ١</h3>
+      <h2 id="zones-title">الفصول</h2>
+      <p class="muted">كل فصل من كتاب الأحياء ١ جناحٌ مستقل له مخلوقه وألغازه. ابدأ أي فصل، أو اقفز إلى أي ممر منه. يُحفظ تقدّم كل فصل تلقائياً.</p>
+      <div id="zones-list" class="chapters-grid"></div>
       <div id="chapters-list" class="chapters-list"></div>
       <div class="quiz-actions"><button id="btn-zones-close" class="btn ghost">رجوع</button></div>
+    </div>
+  </section>
+
+  <!-- Chapter complete -->
+  <section id="screen-chapter-done" class="screen hidden">
+    <div class="panel chapter-done">
+      <small id="chapter-done-num"></small>
+      <h2 id="chapter-done-title"></h2>
+      <blockquote id="chapter-done-file" class="note-text"></blockquote>
+      <p id="chapter-done-stats" class="muted"></p>
+      <div class="quiz-actions"><button id="btn-chapter-next" class="btn primary"></button><button id="btn-chapter-menu" class="btn ghost">القائمة الرئيسية</button></div>
     </div>
   </section>
 

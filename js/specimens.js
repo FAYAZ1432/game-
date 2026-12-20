@@ -920,6 +920,8 @@ const BUILDERS = {
   spider, scorpion, tick, horseshoe, lobster, shrimp, crab, exuvia, woodlouse, barnacle,
   centipede, millipede, caterpillar, pupa, trilobite, appendage, board,
 };
+// Other chapters register their own exhibit models here (lifeforms.js).
+export function registerSpecimen(kind, fn) { BUILDERS[kind] = fn; }
 
 // Setae (sensory bristles / pile) grown on the cuticle after baking: [count, colour, length factor].
 // Area-weighted surface sampling, so dense where there is more cuticle; hairs lean posteriorly (-Z).

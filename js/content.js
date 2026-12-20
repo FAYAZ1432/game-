@@ -467,13 +467,14 @@ export const GROUP_FACTS = {
   _default: ['زوائد مفصلية وجسم مقسّم بتماثل جانبي', 'هيكل خارجي من الكايتين والبروتين', 'تنسلخ لتنمو', 'جهاز دوري مفتوح وحبل عصبي بطني'],
 };
 export const groupFacts = (group) => GROUP_FACTS[group] || GROUP_FACTS._default;
+export function registerGroupFacts(obj) { Object.assign(GROUP_FACTS, obj); }
 
 // ---------- Story: the old teacher ----------
 export const TEACHER = 'الأستاذ يوسف';
 export const STORY = {
   // Over the CCTV, right after the shutter slams (the knife and the hook are already in your hands).
   intro: [
-    'هل ترى رسائلي على الشاشة؟ أنا الأستاذ يوسف، أمين قسم المفصليات. أراك عبر كاميرات المراقبة… انظر إلى الكاميرا فوقك.',
+    'هل ترى رسائلي على الشاشة؟ أنا الأستاذ يوسف، أمين هذه المنشأة. أراك عبر كاميرات المراقبة… انظر إلى الكاميرا فوقك.',
     'أُغلقت البوابة خلفك، وهذا ما أنقذك. الآن اقرأ جيداً.',
     'قبل ثلاثة أيام تسرّب هرمون نموّ وانسلاخ تجريبي من مختبري في القبو إلى نظام التهوية.',
     'المفصليات لا تكبر إلا بالانسلاخ؛ والهرمون جعل كل انسلاخ يُنتج هيكلاً خارجياً أكبر، فتضخمت العينات الحية وتحوّرت.',

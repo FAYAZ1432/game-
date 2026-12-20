@@ -29,6 +29,7 @@ import { industrialDoor, DOOR_KINDS } from './doors.js';
 import { clueLines } from './puzzles.js';
 import { buildDecay } from './decay.js';
 import { subSeed } from './runplan.js';
+import { WING_NAMES } from './curriculum.js';
 import { buildSpecimen, buildOrgans, addLife, LIFE_T, stipplePoints } from './specimens.js';
 import { textTexture, plateAtlas } from './textures.js';
 import { Town } from './town.js';
@@ -535,10 +536,10 @@ function bannerAtlas() {
   });
 }
 // Bronze plaques (one per row): the sealed wings and the two big signs of the atrium.
+// The six sealed wing doors carry the Biology 1 chapters (curriculum.js); the corridors are the arthropods.
 const PLAQUES = [
-  'جناح القشريات · مغلق', 'جناح العنكبيات · مغلق', 'جناح الحشرات · مغلق',
-  'جناح عديدات الأرجل · مغلق', 'مختبر الأستاذ يوسف · ممنوع الدخول', 'الأرشيف العلمي · مغلق',
-  'القاعة المركزية · معرض المفصليات', 'إلى الأجنحة: الباب البرونزي في الطابق العلوي',
+  ...WING_NAMES.map((n) => `جناح ${n} · مغلق`),
+  'القاعة المركزية · متحف الأحياء ١', 'إلى جناح المفصليات: الباب في الطابق العلوي',
 ];
 function plaqueAtlas() {
   const PW = 1024, PH = 192;

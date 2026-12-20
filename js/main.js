@@ -2018,7 +2018,7 @@ engine.renderer.setAnimationLoop(() => {
     if (S.slowT === 0) audio.slowmo(false);
   }
   if (S.phase === 'title' || S.phase === 'boot') updateTitle(t);
-  voice.pause(S.phase === 'play' && !!ui.modal);
+  voice.pause(S.phase === 'play' && !!ui.modal && !S.explaining);
   if (simulate) updatePlay(sdt, t);
   else if (S.look && ui.modal === 'info') updateLookAt(dt);
   if (teacher.visible) {
@@ -2153,6 +2153,10 @@ $('quality-seg').addEventListener('click', (e) => {
   [...$('quality-seg').children].forEach((b) => b.classList.toggle('on', b.dataset.q === q));
 });
 $('sens').addEventListener('input', (e) => { settings.sens = +e.target.value; input.sensitivity = settings.sens; $('sens-val').textContent = settings.sens.toFixed(1); saveSettings(); });
+// Exhibit panel: "اشرح لي" reads the explanation in Youssef's voice (only when an Arabic voice exists).
+ui.explain = null;
+voice.ready.then((ok) => { if (!ok) return; ui.explain = (text) => { stopTalk(); S.explaining = true; voice.speak(text, { onEnd: () => { S.explaining = false; } }); }; });
+ui.explainStop = () => { if (S.explaining) { S.explaining = false; voice.stop(); } };
 // Settings: Youssef's voice status + a one-tap Arabic test line.
 function showVoiceStatus() {
   const st = voice.status(), el = $('voice-status'), help = $('voice-help');

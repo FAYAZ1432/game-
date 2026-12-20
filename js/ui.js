@@ -363,7 +363,13 @@ export class UI {
       onStep?.(i);
       render();
     };
-    $('btn-info-close').onclick = () => { this.audio.click(); this.hide('screen-info'); this.modal = null; onClose(true); };
+    $('btn-info-close').onclick = () => { this.audio.click(); this.explainStop?.(); this.hide('screen-info'); this.modal = null; onClose(true); };
+    // Professor Youssef reads the current step aloud (Arabic voice), on request: never forced on the player.
+    const vb = $('btn-info-voice');
+    if (vb) {
+      vb.classList.toggle('hidden', !this.explain);
+      vb.onclick = () => { const t = $('info-body').innerText.replace(/\s+/g, ' ').trim(); if (t) this.explain?.(`${ex.name}. ${t}`); };
+    }
     render();
     this.show('screen-info');
   }
